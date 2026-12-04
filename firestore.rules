@@ -1,0 +1,878 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connection check (no PII, read-only single doc)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // ==================== GLOBAL HELPERS ====================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeStr(val) {
+      return val is string && val.size() == 5 && val.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && (
+        uid() == 'wcXM5jCdu9SHG4RDxzXVfiibWO63' ||
+        (request.auth.token.email == 'irwanwah7@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(uid()));
+    }
+
+    function currentUserData() {
+      return get(/databases/$(database)/documents/users/$(uid())).data;
+    }
+
+    function isActiveStaff() {
+      return isSignedIn() && userDocExists() && currentUserData().aktif == true;
+    }
+
+    function isAdmin() {
+      return (isActiveStaff() && currentUserData().role == 'admin') || isBootstrappedAdmin();
+    }
+
+    function isActiveTeknisi() {
+      return isActiveStaff() && currentUserData().role == 'teknisi';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && uid() == userId;
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['nama', 'email', 'role', 'aktif', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['nama', 'email', 'telepon', 'role', 'aktif', 'created_at', 'updated_at'])
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('telepon' in data) || isValidOptionalString(data.telepon, 30))
+        && data.role in ['admin', 'teknisi']
+        && data.aktif is bool
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['nama', 'role', 'aktif', 'updated_at'])
+        && data.keys().hasOnly(['nama', 'role', 'aktif', 'updated_at'])
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120
+        && data.role in ['admin', 'teknisi']
+        && data.aktif is bool
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPelanggan(data) {
+      return data.keys().hasAll(['nama', 'nowa', 'diarsipkan', 'created_at', 'updated_at'])
+        && data.keys().hasOnly([
+          'nama', 'nowa', 'sn_perangkat', 'koneksi', 'vlan',
+          'teknisi_id', 'teknisi_nama', 'link_maps', 'keterangan_lokasi',
+          'foto_rumah', 'foto_rumah_path',
+          'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'created_at', 'updated_at'
+        ])
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 150
+        && data.nowa is string && data.nowa.size() >= 3 && data.nowa.size() <= 40
+        && (!('sn_perangkat' in data) || isValidOptionalString(data.sn_perangkat, 100))
+        && (!('koneksi' in data) || isValidOptionalString(data.koneksi, 100))
+        && (!('vlan' in data) || isValidOptionalString(data.vlan, 40))
+        && (!('teknisi_id' in data) || isValidOptionalString(data.teknisi_id, 128))
+        && (!('teknisi_nama' in data) || isValidOptionalString(data.teknisi_nama, 120))
+        && (!('link_maps' in data) || (data.link_maps == null || (data.link_maps is string && data.link_maps.size() <= 500 && (data.link_maps == '' || data.link_maps.matches('^https://.*')))))
+        && (!('keterangan_lokasi' in data) || isValidOptionalString(data.keterangan_lokasi, 500))
+        && (!('foto_rumah' in data) || isValidOptionalString(data.foto_rumah, 1000))
+        && (!('foto_rumah_path' in data) || isValidOptionalString(data.foto_rumah_path, 300))
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidGangguan(data) {
+      return data.keys().hasAll(['pelanggan_id', 'pelanggan_nama', 'keluhan', 'status', 'diarsipkan', 'created_at', 'updated_at'])
+        && data.keys().hasOnly([
+          'pelanggan_id', 'pelanggan_nama', 'keluhan', 'status',
+          'ditugaskan_ke_id', 'ditugaskan_ke_nama',
+          'teknisi_pendamping_id', 'teknisi_pendamping_nama',
+          'diambil_pada', 'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada',
+          'created_at', 'updated_at'
+        ])
+        && isValidId(data.pelanggan_id)
+        && data.pelanggan_nama is string && data.pelanggan_nama.size() >= 1 && data.pelanggan_nama.size() <= 150
+        && data.keluhan is string && data.keluhan.size() >= 1 && data.keluhan.size() <= 1000
+        && data.status in ['Baru', 'Diproses', 'Selesai']
+        && (!('ditugaskan_ke_id' in data) || isValidOptionalString(data.ditugaskan_ke_id, 128))
+        && (!('ditugaskan_ke_nama' in data) || isValidOptionalString(data.ditugaskan_ke_nama, 120))
+        && (!('teknisi_pendamping_id' in data) || isValidOptionalString(data.teknisi_pendamping_id, 128))
+        && (!('teknisi_pendamping_nama' in data) || isValidOptionalString(data.teknisi_pendamping_nama, 120))
+        && (!('diambil_pada' in data) || data.diambil_pada == null || data.diambil_pada is timestamp)
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAbsen(data) {
+      return data.keys().hasAll([
+          'teknisi_id', 'teknisi_nama', 'tanggal', 'sesi', 'jam_masuk',
+          'keterangan', 'metode', 'dicatat_oleh_id', 'dicatat_oleh_nama',
+          'diarsipkan', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'teknisi_id', 'teknisi_nama', 'tanggal', 'sesi', 'jam_masuk',
+          'keterangan', 'alasan', 'metode', 'dicatat_oleh_id', 'dicatat_oleh_nama',
+          'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.teknisi_id)
+        && data.teknisi_nama is string && data.teknisi_nama.size() >= 1 && data.teknisi_nama.size() <= 120
+        && isValidDateStr(data.tanggal)
+        && data.sesi in ['Pagi', 'Siang']
+        && isValidTimeStr(data.jam_masuk)
+        && data.keterangan in ['Hadir', 'Izin', 'Sakit']
+        && (!('alasan' in data) || isValidOptionalString(data.alasan, 500))
+        && (data.keterangan == 'Hadir' ? (!('alasan' in data) || data.alasan == null || data.alasan == '') : ('alasan' in data && data.alasan is string && data.alasan.size() >= 1))
+        && data.metode in ['QR', 'Tugas', 'Admin', 'Mandiri']
+        && (data.metode != 'Mandiri' || data.keterangan in ['Izin', 'Sakit'])
+        && isValidId(data.dicatat_oleh_id)
+        && data.dicatat_oleh_nama is string && data.dicatat_oleh_nama.size() >= 1 && data.dicatat_oleh_nama.size() <= 120
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidMaterialList(arr) {
+      return arr is list && arr.size() <= 50
+        && (arr.size() == 0 || (arr[0] is map && arr[0].barang_id is string && arr[0].jumlah is number && arr[0].jumlah > 0));
+    }
+
+    function isValidIdList(arr) {
+      return arr is list && arr.size() <= 30 && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidPerbaikan(data) {
+      return data.keys().hasAll([
+          'pelanggan_id', 'pelanggan_nama', 'tanggal', 'teknisi_id', 'teknisi_nama',
+          'tindakan', 'status', 'material', 'material_tercatat', 'perangkat_ids', 'perangkat_names',
+          'diarsipkan', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'gangguan_id', 'pelanggan_id', 'pelanggan_nama', 'tanggal',
+          'teknisi_id', 'teknisi_nama', 'teknisi_pendamping_id', 'teknisi_pendamping_nama',
+          'tindakan', 'status', 'foto_sebelum', 'foto_sebelum_path', 'foto_sesudah', 'foto_sesudah_path',
+          'material', 'material_tercatat', 'perangkat_ids', 'perangkat_names',
+          'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'created_at', 'updated_at'
+        ])
+        && (!('gangguan_id' in data) || isValidOptionalString(data.gangguan_id, 128))
+        && isValidId(data.pelanggan_id)
+        && data.pelanggan_nama is string && data.pelanggan_nama.size() >= 1 && data.pelanggan_nama.size() <= 150
+        && isValidDateStr(data.tanggal)
+        && isValidId(data.teknisi_id)
+        && data.teknisi_nama is string && data.teknisi_nama.size() >= 1 && data.teknisi_nama.size() <= 120
+        && (!('teknisi_pendamping_id' in data) || isValidOptionalString(data.teknisi_pendamping_id, 128))
+        && (!('teknisi_pendamping_nama' in data) || isValidOptionalString(data.teknisi_pendamping_nama, 120))
+        && data.tindakan is string && data.tindakan.size() >= 1 && data.tindakan.size() <= 2000
+        && data.status in ['Belum ditindak', 'Diproses', 'Selesai']
+        && (!('foto_sebelum' in data) || isValidOptionalString(data.foto_sebelum, 1000))
+        && (!('foto_sebelum_path' in data) || isValidOptionalString(data.foto_sebelum_path, 300))
+        && (!('foto_sesudah' in data) || isValidOptionalString(data.foto_sesudah, 1000))
+        && (!('foto_sesudah_path' in data) || isValidOptionalString(data.foto_sesudah_path, 300))
+        && isValidMaterialList(data.material)
+        && data.material_tercatat is bool
+        && isValidIdList(data.perangkat_ids)
+        && isValidIdList(data.perangkat_names)
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPerangkat(data) {
+      return data.keys().hasAll(['nama', 'kondisi', 'diarsipkan', 'created_at', 'updated_at'])
+        && data.keys().hasOnly([
+          'nama', 'tipe', 'sn_serial', 'sn_normalized', 'kondisi', 'lokasi_pemegang',
+          'foto', 'foto_path', 'keterangan',
+          'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'created_at', 'updated_at'
+        ])
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 150
+        && (!('tipe' in data) || isValidOptionalString(data.tipe, 100))
+        && (!('sn_serial' in data) || isValidOptionalString(data.sn_serial, 100))
+        && (!('sn_normalized' in data) || isValidOptionalString(data.sn_normalized, 100))
+        && data.kondisi in ['Baik', 'Terpasang', 'Rusak', 'Nonaktif']
+        && (!('lokasi_pemegang' in data) || isValidOptionalString(data.lokasi_pemegang, 200))
+        && (!('foto' in data) || isValidOptionalString(data.foto, 1000))
+        && (!('foto_path' in data) || isValidOptionalString(data.foto_path, 300))
+        && (!('keterangan' in data) || isValidOptionalString(data.keterangan, 500))
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidNonPerangkat(data) {
+      return data.keys().hasAll(['nama_barang', 'nama_normalized', 'satuan', 'stok', 'diarsipkan', 'created_at', 'updated_at'])
+        && data.keys().hasOnly([
+          'nama_barang', 'nama_normalized', 'satuan', 'stok', 'stok_minimum', 'keterangan',
+          'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'created_at', 'updated_at'
+        ])
+        && data.nama_barang is string && data.nama_barang.size() >= 1 && data.nama_barang.size() <= 150
+        && data.nama_normalized is string && data.nama_normalized.size() >= 1 && data.nama_normalized.size() <= 150
+        && data.satuan is string && data.satuan.size() >= 1 && data.satuan.size() <= 40
+        && data.stok is number && data.stok >= 0
+        && (!('stok_minimum' in data) || data.stok_minimum == null || (data.stok_minimum is number && data.stok_minimum >= 0))
+        && (!('keterangan' in data) || isValidOptionalString(data.keterangan, 500))
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPemasangan(data) {
+      return data.keys().hasAll([
+          'pelanggan_id', 'pelanggan_nama', 'tanggal', 'status',
+          'material', 'material_tercatat', 'perangkat_ids', 'perangkat_names',
+          'diarsipkan', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'pelanggan_id', 'pelanggan_nama', 'tanggal', 'status',
+          'ditugaskan_ke_id', 'ditugaskan_ke_nama', 'teknisi_pendamping_id', 'teknisi_pendamping_nama',
+          'catatan', 'material', 'material_tercatat', 'perangkat_ids', 'perangkat_names',
+          'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.pelanggan_id)
+        && data.pelanggan_nama is string && data.pelanggan_nama.size() >= 1 && data.pelanggan_nama.size() <= 150
+        && isValidDateStr(data.tanggal)
+        && data.status in ['Menunggu', 'Dikerjakan', 'Selesai']
+        && (!('ditugaskan_ke_id' in data) || isValidOptionalString(data.ditugaskan_ke_id, 128))
+        && (!('ditugaskan_ke_nama' in data) || isValidOptionalString(data.ditugaskan_ke_nama, 120))
+        && (!('teknisi_pendamping_id' in data) || isValidOptionalString(data.teknisi_pendamping_id, 128))
+        && (!('teknisi_pendamping_nama' in data) || isValidOptionalString(data.teknisi_pendamping_nama, 120))
+        && (!('catatan' in data) || isValidOptionalString(data.catatan, 1000))
+        && isValidMaterialList(data.material)
+        && data.material_tercatat is bool
+        && isValidIdList(data.perangkat_ids)
+        && isValidIdList(data.perangkat_names)
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidMutasi(data) {
+      return data.keys().hasAll([
+          'barang_id', 'barang_nama', 'barang_satuan', 'jenis', 'jumlah',
+          'stok_sebelum', 'stok_sesudah', 'tanggal', 'dicatat_oleh_id', 'dicatat_oleh_nama',
+          'diarsipkan', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'barang_id', 'barang_nama', 'barang_satuan', 'jenis', 'jumlah', 'arah_penyesuaian',
+          'stok_sebelum', 'stok_sesudah', 'tanggal', 'referensi_modul', 'referensi_id', 'keterangan',
+          'dicatat_oleh_id', 'dicatat_oleh_nama', 'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada',
+          'created_at', 'updated_at'
+        ])
+        && isValidId(data.barang_id)
+        && data.barang_nama is string && data.barang_nama.size() >= 1 && data.barang_nama.size() <= 150
+        && data.barang_satuan is string && data.barang_satuan.size() >= 1 && data.barang_satuan.size() <= 40
+        && data.jenis in ['Pengadaan', 'Pemakaian', 'Penyesuaian']
+        && data.jumlah is number && data.jumlah > 0
+        && (data.jenis == 'Penyesuaian'
+          ? ('arah_penyesuaian' in data && data.arah_penyesuaian in ['Tambah', 'Kurang'] && 'keterangan' in data && data.keterangan is string && data.keterangan.size() >= 1)
+          : (!('arah_penyesuaian' in data) || data.arah_penyesuaian == null))
+        && data.stok_sebelum is number && data.stok_sebelum >= 0
+        && data.stok_sesudah is number && data.stok_sesudah >= 0
+        && isValidDateStr(data.tanggal)
+        && (!('referensi_modul' in data) || data.referensi_modul == null || data.referensi_modul in ['Perbaikan', 'Pemasangan', '-'])
+        && (!('referensi_id' in data) || isValidOptionalString(data.referensi_id, 128))
+        && (!('keterangan' in data) || isValidOptionalString(data.keterangan, 500))
+        && isValidId(data.dicatat_oleh_id)
+        && data.dicatat_oleh_nama is string && data.dicatat_oleh_nama.size() >= 1 && data.dicatat_oleh_nama.size() <= 120
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidKomentar(data) {
+      return data.keys().hasAll(['modul_referensi', 'referensi_id', 'isi', 'pengirim_id', 'pengirim_nama', 'teknisi_terkait_ids', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['modul_referensi', 'referensi_id', 'isi', 'foto', 'foto_path', 'pengirim_id', 'pengirim_nama', 'teknisi_terkait_ids', 'created_at', 'updated_at'])
+        && data.modul_referensi in ['layanan_gangguan', 'perbaikan', 'pemasangan']
+        && isValidId(data.referensi_id)
+        && data.isi is string && data.isi.size() >= 1 && data.isi.size() <= 2000
+        && (!('foto' in data) || isValidOptionalString(data.foto, 1000))
+        && (!('foto_path' in data) || isValidOptionalString(data.foto_path, 300))
+        && isValidId(data.pengirim_id)
+        && data.pengirim_nama is string && data.pengirim_nama.size() >= 1 && data.pengirim_nama.size() <= 120
+        && data.teknisi_terkait_ids is list && data.teknisi_terkait_ids.size() <= 4
+        && (data.teknisi_terkait_ids.size() == 0 || data.teknisi_terkait_ids[0] is string)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function canAccessTaskComment(modul, refId) {
+      return isAdmin() || (
+        isActiveStaff() && (
+          (modul == 'layanan_gangguan' && exists(/databases/$(database)/documents/layanan_gangguan/$(refId)) && (
+            get(/databases/$(database)/documents/layanan_gangguan/$(refId)).data.ditugaskan_ke_id == uid() ||
+            get(/databases/$(database)/documents/layanan_gangguan/$(refId)).data.teknisi_pendamping_id == uid()
+          )) ||
+          (modul == 'pemasangan' && exists(/databases/$(database)/documents/pemasangan/$(refId)) && (
+            get(/databases/$(database)/documents/pemasangan/$(refId)).data.ditugaskan_ke_id == uid() ||
+            get(/databases/$(database)/documents/pemasangan/$(refId)).data.teknisi_pendamping_id == uid()
+          )) ||
+          (modul == 'perbaikan' && exists(/databases/$(database)/documents/perbaikan/$(refId)) && (
+            get(/databases/$(database)/documents/perbaikan/$(refId)).data.teknisi_id == uid() ||
+            get(/databases/$(database)/documents/perbaikan/$(refId)).data.teknisi_pendamping_id == uid()
+          ))
+        )
+      );
+    }
+
+    function isValidPesan(data) {
+      return data.keys().hasAll(['percakapan_id', 'partisipan_ids', 'pengirim_id', 'pengirim_nama', 'penerima_id', 'penerima_nama', 'isi', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['percakapan_id', 'partisipan_ids', 'pengirim_id', 'pengirim_nama', 'penerima_id', 'penerima_nama', 'isi', 'foto', 'foto_path', 'dibaca_pada', 'created_at', 'updated_at'])
+        && data.percakapan_id is string && data.percakapan_id.size() >= 3 && data.percakapan_id.size() <= 260
+        && data.partisipan_ids is list && data.partisipan_ids.size() == 2
+        && data.partisipan_ids[0] is string && data.partisipan_ids[1] is string
+        && isValidId(data.pengirim_id)
+        && data.pengirim_nama is string && data.pengirim_nama.size() >= 1 && data.pengirim_nama.size() <= 120
+        && isValidId(data.penerima_id)
+        && data.penerima_nama is string && data.penerima_nama.size() >= 1 && data.penerima_nama.size() <= 120
+        && data.pengirim_id != data.penerima_id
+        && data.pengirim_id in data.partisipan_ids
+        && data.penerima_id in data.partisipan_ids
+        && data.isi is string && data.isi.size() >= 1 && data.isi.size() <= 2000
+        && (!('foto' in data) || isValidOptionalString(data.foto, 1000))
+        && (!('foto_path' in data) || isValidOptionalString(data.foto_path, 300))
+        && (!('dibaca_pada' in data) || data.dibaca_pada == null || data.dibaca_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPengumuman(data) {
+      return data.keys().hasAll(['judul', 'isi', 'pembuat_id', 'pembuat_nama', 'diarsipkan', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['judul', 'isi', 'foto', 'foto_path', 'pembuat_id', 'pembuat_nama', 'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'created_at', 'updated_at'])
+        && data.judul is string && data.judul.size() >= 1 && data.judul.size() <= 200
+        && data.isi is string && data.isi.size() >= 1 && data.isi.size() <= 4000
+        && (!('foto' in data) || isValidOptionalString(data.foto, 1000))
+        && (!('foto_path' in data) || isValidOptionalString(data.foto_path, 300))
+        && isValidId(data.pembuat_id)
+        && data.pembuat_nama is string && data.pembuat_nama.size() >= 1 && data.pembuat_nama.size() <= 120
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidUsulan(data) {
+      return data.keys().hasAll([
+          'modul', 'record_id', 'record_label', 'nilai_lama', 'nilai_usulan',
+          'status', 'pemohon_id', 'pemohon_nama', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'modul', 'record_id', 'record_label', 'nilai_lama', 'nilai_usulan', 'nilai_disetujui',
+          'status', 'pemohon_id', 'pemohon_nama', 'peninjau_id', 'peninjau_nama',
+          'alasan_tolak', 'created_at', 'updated_at', 'diputuskan_pada'
+        ])
+        && data.modul in ['pelanggan', 'inventaris_perangkat', 'inventaris_non_perangkat', 'users']
+        && isValidId(data.record_id)
+        && data.record_label is string && data.record_label.size() >= 1 && data.record_label.size() <= 160
+        && data.nilai_lama is map
+        && data.nilai_usulan is map
+        && (!('nilai_disetujui' in data) || data.nilai_disetujui == null || data.nilai_disetujui is map)
+        && data.status in ['Menunggu', 'Disetujui', 'Ditolak', 'Ditarik']
+        && isValidId(data.pemohon_id)
+        && data.pemohon_nama is string && data.pemohon_nama.size() >= 1 && data.pemohon_nama.size() <= 120
+        && (!('peninjau_id' in data) || isValidOptionalString(data.peninjau_id, 128))
+        && (!('peninjau_nama' in data) || isValidOptionalString(data.peninjau_nama, 120))
+        && (!('alasan_tolak' in data) || isValidOptionalString(data.alasan_tolak, 500))
+        && data.created_at is timestamp
+        && data.updated_at is timestamp
+        && (!('diputuskan_pada' in data) || data.diputuskan_pada == null || data.diputuskan_pada is timestamp);
+    }
+
+    function isValidRiwayat(data) {
+      return data.keys().hasAll(['waktu', 'aktor_id', 'aktor_nama', 'aksi', 'modul', 'record_id'])
+        && data.keys().hasOnly(['waktu', 'aktor_id', 'aktor_nama', 'aksi', 'modul', 'record_id', 'nilai_lama', 'nilai_baru', 'catatan'])
+        && data.waktu is timestamp
+        && isValidId(data.aktor_id)
+        && data.aktor_nama is string && data.aktor_nama.size() >= 1 && data.aktor_nama.size() <= 120
+        && data.aksi in ['tambah', 'ubah', 'arsip', 'pulihkan', 'setujui', 'tolak', 'tarik', 'mutasi', 'hapus', 'ambil_tugas', 'absen']
+        && data.modul is string && data.modul.size() >= 1 && data.modul.size() <= 64
+        && data.record_id is string && data.record_id.size() >= 1 && data.record_id.size() <= 128
+        && (!('nilai_lama' in data) || data.nilai_lama == null || data.nilai_lama is map)
+        && (!('nilai_baru' in data) || data.nilai_baru == null || data.nilai_baru is map)
+        && (!('catatan' in data) || isValidOptionalString(data.catatan, 500));
+    }
+
+    function isValidTugasLembur(data) {
+      return data.keys().hasAll(['teknisi_id', 'teknisi_nama', 'tanggal', 'jam_mulai', 'jam_selesai', 'durasi_jam', 'keterangan', 'status', 'diarsipkan', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['teknisi_id', 'teknisi_nama', 'tanggal', 'jam_mulai', 'jam_selesai', 'durasi_jam', 'keterangan', 'status', 'disetujui_oleh_id', 'diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'created_at', 'updated_at'])
+        && isValidId(data.teknisi_id)
+        && data.teknisi_nama is string && data.teknisi_nama.size() >= 1 && data.teknisi_nama.size() <= 120
+        && isValidDateStr(data.tanggal)
+        && isValidTimeStr(data.jam_mulai)
+        && isValidTimeStr(data.jam_selesai)
+        && data.durasi_jam is number && data.durasi_jam > 0 && data.durasi_jam <= 24
+        && data.keterangan is string && data.keterangan.size() >= 1 && data.keterangan.size() <= 500
+        && data.status in ['Menunggu', 'Disetujui', 'Ditolak']
+        && (!('disetujui_oleh_id' in data) || isValidOptionalString(data.disetujui_oleh_id, 128))
+        && data.diarsipkan is bool
+        && (!('diarsipkan_oleh' in data) || isValidOptionalString(data.diarsipkan_oleh, 128))
+        && (!('diarsipkan_pada' in data) || data.diarsipkan_pada == null || data.diarsipkan_pada is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // 1. Users (PII isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && (isAdmin() || (isBootstrappedAdmin() && isOwner(userId) && incoming().role == 'admin' && incoming().aktif == true));
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // 1b. Users Public Directory (no PII)
+    match /users_public/{userId} {
+      allow get: if isValidId(userId) && (isActiveStaff() || isBootstrappedAdmin());
+      allow list: if isActiveStaff();
+      allow create: if isValidId(userId)
+        && isValidUserPublic(incoming())
+        && incoming().updated_at == request.time
+        && (isAdmin() || (isBootstrappedAdmin() && isOwner(userId) && incoming().role == 'admin' && incoming().aktif == true));
+      allow update: if isValidId(userId)
+        && isValidUserPublic(incoming())
+        && incoming().updated_at == request.time
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // 2. Pelanggan
+    match /pelanggan/{pelangganId} {
+      allow get: if isValidId(pelangganId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(pelangganId)
+        && isActiveStaff()
+        && isValidPelanggan(incoming())
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isValidId(pelangganId)
+        && isActiveStaff()
+        && isValidPelanggan(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && existing().diarsipkan == false && incoming().diff(existing()).affectedKeys().hasOnly(['keterangan_lokasi', 'foto_rumah', 'foto_rumah_path', 'updated_at']))
+        );
+      allow delete: if false;
+    }
+
+    // 3. Layanan Gangguan
+    match /layanan_gangguan/{gangguanId} {
+      allow get: if isValidId(gangguanId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(gangguanId)
+        && isActiveStaff()
+        && isValidGangguan(incoming())
+        && exists(/databases/$(database)/documents/pelanggan/$(incoming().pelanggan_id))
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && (isAdmin() || ((!('ditugaskan_ke_id' in incoming()) || incoming().ditugaskan_ke_id == null) && (!('teknisi_pendamping_id' in incoming()) || incoming().teknisi_pendamping_id == null)));
+      allow update: if isValidId(gangguanId)
+        && isActiveStaff()
+        && isValidGangguan(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && existing().diarsipkan == false && (
+            (existing().ditugaskan_ke_id != null && (existing().ditugaskan_ke_id == uid() || existing().teknisi_pendamping_id == uid()) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'keluhan', 'updated_at'])) ||
+            (existing().ditugaskan_ke_id == null && existing().status == 'Baru' && incoming().ditugaskan_ke_id == uid() && incoming().status == 'Diproses' && incoming().diff(existing()).affectedKeys().hasOnly(['ditugaskan_ke_id', 'ditugaskan_ke_nama', 'status', 'diambil_pada', 'updated_at']))
+          ))
+        );
+      allow delete: if false;
+    }
+
+    // 4. Absen Hadir (ID deterministik: {teknisi_id}_{tanggal}_{sesi})
+    match /absen_hadir/{absenId} {
+      allow get: if isValidId(absenId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(absenId)
+        && isActiveStaff()
+        && isValidAbsen(incoming())
+        && absenId == (incoming().teknisi_id + '_' + incoming().tanggal + '_' + incoming().sesi)
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && incoming().teknisi_id == uid() && incoming().dicatat_oleh_id == uid() && incoming().metode in ['QR', 'Tugas', 'Mandiri'])
+        );
+      allow update: if isValidId(absenId)
+        && isAdmin()
+        && isValidAbsen(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time;
+      allow delete: if false;
+    }
+
+    // 5. Perbaikan
+    match /perbaikan/{perbaikanId} {
+      allow get: if isValidId(perbaikanId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(perbaikanId)
+        && isActiveStaff()
+        && isValidPerbaikan(incoming())
+        && exists(/databases/$(database)/documents/pelanggan/$(incoming().pelanggan_id))
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && (isAdmin() || (isActiveTeknisi() && incoming().teknisi_id == uid()));
+      allow update: if isValidId(perbaikanId)
+        && isActiveStaff()
+        && isValidPerbaikan(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && existing().diarsipkan == false
+            && (existing().teknisi_id == uid() || existing().teknisi_pendamping_id == uid())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['tindakan', 'status', 'foto_sebelum', 'foto_sebelum_path', 'foto_sesudah', 'foto_sesudah_path', 'material', 'material_tercatat', 'perangkat_ids', 'perangkat_names', 'updated_at'])
+            && (!existing().material_tercatat || (incoming().material == existing().material && incoming().material_tercatat == true))
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 6. Inventaris Perangkat
+    match /inventaris_perangkat/{perangkatId} {
+      allow get: if isValidId(perangkatId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(perangkatId)
+        && isActiveStaff()
+        && isValidPerangkat(incoming())
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isValidId(perangkatId)
+        && isActiveStaff()
+        && isValidPerangkat(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && existing().diarsipkan == false && incoming().kondisi == 'Terpasang' && incoming().diff(existing()).affectedKeys().hasOnly(['kondisi', 'lokasi_pemegang', 'updated_at']))
+        );
+      allow delete: if false;
+    }
+
+    // 7. Inventaris Non-Perangkat
+    match /inventaris_non_perangkat/{barangId} {
+      allow get: if isValidId(barangId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(barangId)
+        && isActiveStaff()
+        && isValidNonPerangkat(incoming())
+        && incoming().stok == 0
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isValidId(barangId)
+        && isActiveStaff()
+        && isValidNonPerangkat(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && existing().diarsipkan == false && incoming().diff(existing()).affectedKeys().hasOnly(['stok', 'updated_at']))
+        );
+      allow delete: if false;
+    }
+
+    // 8. Pemasangan
+    match /pemasangan/{pemasanganId} {
+      allow get: if isValidId(pemasanganId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(pemasanganId)
+        && isActiveStaff()
+        && isValidPemasangan(incoming())
+        && exists(/databases/$(database)/documents/pelanggan/$(incoming().pelanggan_id))
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && (isAdmin() || ((!('ditugaskan_ke_id' in incoming()) || incoming().ditugaskan_ke_id == null) && (!('teknisi_pendamping_id' in incoming()) || incoming().teknisi_pendamping_id == null)));
+      allow update: if isValidId(pemasanganId)
+        && isActiveStaff()
+        && isValidPemasangan(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && existing().diarsipkan == false
+            && existing().ditugaskan_ke_id != null
+            && (existing().ditugaskan_ke_id == uid() || existing().teknisi_pendamping_id == uid())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'catatan', 'material', 'material_tercatat', 'perangkat_ids', 'perangkat_names', 'updated_at'])
+            && (!existing().material_tercatat || (incoming().material == existing().material && incoming().material_tercatat == true))
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 9. Mutasi Inventaris
+    match /mutasi_inventaris/{mutasiId} {
+      allow get: if isValidId(mutasiId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(mutasiId)
+        && isActiveStaff()
+        && isValidMutasi(incoming())
+        && exists(/databases/$(database)/documents/inventaris_non_perangkat/$(incoming().barang_id))
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && incoming().jenis in ['Pengadaan', 'Pemakaian'] && incoming().dicatat_oleh_id == uid())
+        );
+      allow update: if isValidId(mutasiId)
+        && isActiveStaff()
+        && isValidMutasi(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          isAdmin() ||
+          (isActiveTeknisi() && incoming().diff(existing()).affectedKeys().hasOnly(['stok_sebelum', 'stok_sesudah', 'updated_at']))
+        );
+      allow delete: if isValidId(mutasiId) && isAdmin();
+    }
+
+    // 10. Komentar Tugas
+    match /komentar_tugas/{komentarId} {
+      allow get: if isValidId(komentarId) && canAccessTaskComment(existing().modul_referensi, existing().referensi_id);
+      allow list: if isAdmin() || (isActiveStaff() && uid() in existing().teknisi_terkait_ids);
+      allow create: if isValidId(komentarId)
+        && isValidKomentar(incoming())
+        && incoming().pengirim_id == uid()
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && canAccessTaskComment(incoming().modul_referensi, incoming().referensi_id);
+      allow update: if isValidId(komentarId)
+        && isActiveStaff()
+        && isValidKomentar(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['teknisi_terkait_ids', 'updated_at'])) ||
+          (existing().pengirim_id == uid() && request.time <= existing().created_at + duration.value(10, 'm') && incoming().diff(existing()).affectedKeys().hasOnly(['isi', 'foto', 'foto_path', 'updated_at']))
+        );
+      allow delete: if isValidId(komentarId)
+        && isActiveStaff()
+        && existing().pengirim_id == uid()
+        && request.time <= existing().created_at + duration.value(10, 'm');
+    }
+
+    // 11. Pesan Langsung (Strict Query Enforcer on partisipan_ids)
+    match /pesan_langsung/{pesanId} {
+      allow get: if isValidId(pesanId) && isActiveStaff() && uid() in existing().partisipan_ids;
+      allow list: if isActiveStaff() && uid() in existing().partisipan_ids;
+      allow create: if isValidId(pesanId)
+        && isActiveStaff()
+        && isValidPesan(incoming())
+        && incoming().pengirim_id == uid()
+        && (!('dibaca_pada' in incoming()) || incoming().dibaca_pada == null)
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isValidId(pesanId)
+        && isActiveStaff()
+        && isValidPesan(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          (uid() == existing().penerima_id && incoming().dibaca_pada == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['dibaca_pada', 'updated_at'])) ||
+          (uid() == existing().pengirim_id && request.time <= existing().created_at + duration.value(10, 'm') && incoming().diff(existing()).affectedKeys().hasOnly(['isi', 'foto', 'foto_path', 'updated_at']))
+        );
+      allow delete: if isValidId(pesanId)
+        && isActiveStaff()
+        && existing().pengirim_id == uid()
+        && request.time <= existing().created_at + duration.value(10, 'm');
+    }
+
+    // 12. Pengumuman
+    match /pengumuman/{pengumumanId} {
+      allow get: if isValidId(pengumumanId) && (isAdmin() || (isActiveStaff() && existing().diarsipkan == false));
+      allow list: if isAdmin() || (isActiveStaff() && existing().diarsipkan == false);
+      allow create: if isValidId(pengumumanId)
+        && isAdmin()
+        && isValidPengumuman(incoming())
+        && incoming().pembuat_id == uid()
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isValidId(pengumumanId)
+        && isAdmin()
+        && isValidPengumuman(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['diarsipkan', 'diarsipkan_oleh', 'diarsipkan_pada', 'updated_at']) ||
+          (request.time <= existing().created_at + duration.value(10, 'm') && incoming().diff(existing()).affectedKeys().hasOnly(['judul', 'isi', 'foto', 'foto_path', 'updated_at']))
+        );
+      allow delete: if isValidId(pengumumanId)
+        && isAdmin()
+        && request.time <= existing().created_at + duration.value(10, 'm');
+    }
+
+    // 13. Usulan Perubahan
+    match /usulan_perubahan/{usulanId} {
+      allow get: if isValidId(usulanId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(usulanId)
+        && isActiveStaff()
+        && isValidUsulan(incoming())
+        && incoming().pemohon_id == uid()
+        && incoming().status == 'Menunggu'
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isValidId(usulanId)
+        && isActiveStaff()
+        && isValidUsulan(incoming())
+        && existing().status == 'Menunggu'
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          (isAdmin() && incoming().status in ['Disetujui', 'Ditolak', 'Ditarik']) ||
+          (existing().pemohon_id == uid() && incoming().status == 'Ditarik' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at', 'diputuskan_pada']))
+        );
+      allow delete: if false;
+    }
+
+    // 13b. Lock keunikan usulan Menunggu per (modul, record_id)
+    match /usulan_aktif_lock/{lockId} {
+      allow get: if isValidId(lockId) && isActiveStaff();
+      allow list: if false;
+      allow create: if isValidId(lockId)
+        && isActiveStaff()
+        && incoming().keys().hasAll(['proposal_id', 'modul', 'record_id', 'pemohon_id', 'created_at'])
+        && incoming().keys().hasOnly(['proposal_id', 'modul', 'record_id', 'pemohon_id', 'created_at'])
+        && lockId == (incoming().modul + '__' + incoming().record_id)
+        && incoming().pemohon_id == uid()
+        && incoming().created_at == request.time;
+      allow update: if false;
+      allow delete: if isValidId(lockId) && (isAdmin() || (isActiveStaff() && existing().pemohon_id == uid()));
+    }
+
+    // 14. Riwayat (Immutable append-only, read by admin only)
+    match /riwayat/{riwayatId} {
+      allow get: if isValidId(riwayatId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(riwayatId)
+        && isActiveStaff()
+        && isValidRiwayat(incoming())
+        && incoming().aktor_id == uid()
+        && incoming().waktu == request.time;
+      allow update, delete: if false;
+    }
+
+    // 15. Pengaturan operasional
+    match /pengaturan/{kunci} {
+      allow get: if isValidId(kunci) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create, update: if isValidId(kunci)
+        && isAdmin()
+        && incoming().keys().hasAll(['kunci', 'nilai', 'updated_at', 'updated_by'])
+        && incoming().keys().hasOnly(['kunci', 'nilai', 'updated_at', 'updated_by'])
+        && incoming().updated_at == request.time
+        && incoming().updated_by == uid();
+      allow delete: if false;
+    }
+
+    // 15b. Pengaturan Rahasia (Admin-only)
+    match /pengaturan_rahasia/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if false;
+      allow create, update: if isValidId(docId)
+        && isAdmin()
+        && incoming().keys().hasAll(['updated_at', 'updated_by'])
+        && incoming().keys().hasOnly(['webhook_url', 'token_masked', 'webhook_token', 'qr_secret', 'qr_secret_masked', 'updated_at', 'updated_by'])
+        && incoming().updated_at == request.time
+        && incoming().updated_by == uid();
+      allow delete: if false;
+    }
+
+    // 16. Tugas Lembur
+    match /tugas_lembur/{lemburId} {
+      allow get: if isValidId(lemburId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(lemburId)
+        && isActiveStaff()
+        && isValidTugasLembur(incoming())
+        && incoming().diarsipkan == false
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && (isAdmin() || (incoming().teknisi_id == uid() && incoming().status == 'Menunggu'));
+      allow update: if isValidId(lemburId)
+        && isAdmin()
+        && isValidTugasLembur(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time;
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "layanan_gangguan",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "diarsipkan", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "absen_hadir",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "diarsipkan", "order": "ASCENDING" },
+        { "fieldPath": "tanggal", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "perbaikan",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "diarsipkan", "order": "ASCENDING" },
+        { "fieldPath": "tanggal", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "pemasangan",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "diarsipkan", "order": "ASCENDING" },
+        { "fieldPath": "tanggal", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "mutasi_inventaris",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "barang_id", "order": "ASCENDING" },
+        { "fieldPath": "diarsipkan", "order": "ASCENDING" },
+        { "fieldPath": "tanggal", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "komentar_tugas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "modul_referensi", "order": "ASCENDING" },
+        { "fieldPath": "referensi_id", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "pesan_langsung",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "partisipan_ids", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "pesan_langsung",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "percakapan_id", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "usulan_perubahan",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "usulan_perubahan",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "pemohon_id", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

@@ -1,0 +1,61 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null
+        && request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    match /pelanggan/{recordId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidImageUpload();
+      allow delete: if isSignedIn();
+    }
+
+    match /perbaikan/{recordId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidImageUpload();
+      allow delete: if isSignedIn();
+    }
+
+    match /inventaris_perangkat/{recordId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidImageUpload();
+      allow delete: if isSignedIn();
+    }
+
+    match /komentar/{recordId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidImageUpload();
+      allow delete: if isSignedIn();
+    }
+
+    match /pesan/{percakapanId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidImageUpload();
+      allow delete: if isSignedIn();
+    }
+
+    match /pengumuman/{recordId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidImageUpload();
+      allow delete: if isSignedIn();
+    }
+
+    match /branding/{fileName} {
+      allow read: if true;
+      allow create, update: if isSignedIn() && isValidImageUpload();
+      allow delete: if isSignedIn();
+    }
+  }
+}

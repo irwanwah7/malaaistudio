@@ -1,0 +1,460 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil akun pengguna internal Malahotspot (admin atau teknisi).",
+      "type": "object",
+      "properties": {
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "telepon": { "type": "string", "maxLength": 30 },
+        "role": { "type": "string", "enum": ["admin", "teknisi"] },
+        "aktif": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nama", "email", "role", "aktif", "created_at", "updated_at"]
+    },
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Direktori nama dan peran staf tanpa PII untuk dropdown dan relasi.",
+      "type": "object",
+      "properties": {
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "teknisi"] },
+        "aktif": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nama", "role", "aktif", "updated_at"]
+    },
+    "Pelanggan": {
+      "title": "Pelanggan",
+      "description": "Data master pelanggan RT/RW Net.",
+      "type": "object",
+      "properties": {
+        "nama": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "nowa": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "sn_perangkat": { "type": "string", "maxLength": 100 },
+        "koneksi": { "type": "string", "maxLength": 100 },
+        "vlan": { "type": "string", "maxLength": 40 },
+        "teknisi_id": { "type": "string", "maxLength": 128 },
+        "teknisi_nama": { "type": "string", "maxLength": 120 },
+        "link_maps": { "type": "string", "maxLength": 500 },
+        "keterangan_lokasi": { "type": "string", "maxLength": 500 },
+        "foto_rumah": { "type": "string", "maxLength": 1000 },
+        "foto_rumah_path": { "type": "string", "maxLength": 300 },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nama", "nowa", "diarsipkan", "created_at", "updated_at"]
+    },
+    "LayananGangguan": {
+      "title": "LayananGangguan",
+      "description": "Tiket laporan gangguan layanan pelanggan.",
+      "type": "object",
+      "properties": {
+        "pelanggan_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pelanggan_nama": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "keluhan": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Baru", "Diproses", "Selesai"] },
+        "ditugaskan_ke_id": { "type": "string", "maxLength": 128 },
+        "ditugaskan_ke_nama": { "type": "string", "maxLength": 120 },
+        "teknisi_pendamping_id": { "type": "string", "maxLength": 128 },
+        "teknisi_pendamping_nama": { "type": "string", "maxLength": 120 },
+        "diambil_pada": { "type": "string", "format": "date-time" },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pelanggan_id", "pelanggan_nama", "keluhan", "status", "diarsipkan", "created_at", "updated_at"]
+    },
+    "AbsenHadir": {
+      "title": "AbsenHadir",
+      "description": "Catatan absensi teknisi per tanggal WITA dan sesi Pagi/Siang.",
+      "type": "object",
+      "properties": {
+        "teknisi_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teknisi_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tanggal": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "sesi": { "type": "string", "enum": ["Pagi", "Siang"] },
+        "jam_masuk": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "maxLength": 5 },
+        "keterangan": { "type": "string", "enum": ["Hadir", "Izin", "Sakit"] },
+        "alasan": { "type": "string", "maxLength": 500 },
+        "metode": { "type": "string", "enum": ["QR", "Tugas", "Admin", "Mandiri"] },
+        "dicatat_oleh_id": { "type": "string", "maxLength": 128 },
+        "dicatat_oleh_nama": { "type": "string", "maxLength": 120 },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teknisi_id", "teknisi_nama", "tanggal", "sesi", "jam_masuk", "keterangan", "metode", "dicatat_oleh_id", "dicatat_oleh_nama", "diarsipkan", "created_at", "updated_at"]
+    },
+    "Perbaikan": {
+      "title": "Perbaikan",
+      "description": "Catatan pekerjaan perbaikan lapangan beserta material dan perangkat.",
+      "type": "object",
+      "properties": {
+        "gangguan_id": { "type": "string", "maxLength": 128 },
+        "pelanggan_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pelanggan_nama": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "tanggal": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "teknisi_id": { "type": "string", "maxLength": 128 },
+        "teknisi_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teknisi_pendamping_id": { "type": "string", "maxLength": 128 },
+        "teknisi_pendamping_nama": { "type": "string", "maxLength": 120 },
+        "tindakan": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["Belum ditindak", "Diproses", "Selesai"] },
+        "foto_sebelum": { "type": "string", "maxLength": 1000 },
+        "foto_sebelum_path": { "type": "string", "maxLength": 300 },
+        "foto_sesudah": { "type": "string", "maxLength": 1000 },
+        "foto_sesudah_path": { "type": "string", "maxLength": 300 },
+        "material": { "type": "array" },
+        "material_tercatat": { "type": "boolean" },
+        "perangkat_ids": { "type": "array" },
+        "perangkat_names": { "type": "array" },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pelanggan_id", "pelanggan_nama", "tanggal", "teknisi_id", "teknisi_nama", "tindakan", "status", "material", "material_tercatat", "perangkat_ids", "perangkat_names", "diarsipkan", "created_at", "updated_at"]
+    },
+    "InventarisPerangkat": {
+      "title": "InventarisPerangkat",
+      "description": "Aset perangkat jaringan yang dikelola per unit.",
+      "type": "object",
+      "properties": {
+        "nama": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "tipe": { "type": "string", "maxLength": 100 },
+        "sn_serial": { "type": "string", "maxLength": 100 },
+        "sn_normalized": { "type": "string", "maxLength": 100 },
+        "kondisi": { "type": "string", "enum": ["Baik", "Terpasang", "Rusak", "Nonaktif"] },
+        "lokasi_pemegang": { "type": "string", "maxLength": 200 },
+        "foto": { "type": "string", "maxLength": 1000 },
+        "foto_path": { "type": "string", "maxLength": 300 },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nama", "kondisi", "diarsipkan", "created_at", "updated_at"]
+    },
+    "InventarisNonPerangkat": {
+      "title": "InventarisNonPerangkat",
+      "description": "Barang habis pakai dengan manajemen stok berbasis mutasi.",
+      "type": "object",
+      "properties": {
+        "nama_barang": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "nama_normalized": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "satuan": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "stok": { "type": "number" },
+        "stok_minimum": { "type": "number" },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nama_barang", "nama_normalized", "satuan", "stok", "diarsipkan", "created_at", "updated_at"]
+    },
+    "Pemasangan": {
+      "title": "Pemasangan",
+      "description": "Pekerjaan pemasangan baru untuk pelanggan.",
+      "type": "object",
+      "properties": {
+        "pelanggan_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pelanggan_nama": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "tanggal": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["Menunggu", "Dikerjakan", "Selesai"] },
+        "ditugaskan_ke_id": { "type": "string", "maxLength": 128 },
+        "ditugaskan_ke_nama": { "type": "string", "maxLength": 120 },
+        "teknisi_pendamping_id": { "type": "string", "maxLength": 128 },
+        "teknisi_pendamping_nama": { "type": "string", "maxLength": 120 },
+        "catatan": { "type": "string", "maxLength": 1000 },
+        "material": { "type": "array" },
+        "material_tercatat": { "type": "boolean" },
+        "perangkat_ids": { "type": "array" },
+        "perangkat_names": { "type": "array" },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pelanggan_id", "pelanggan_nama", "tanggal", "status", "material", "material_tercatat", "perangkat_ids", "perangkat_names", "diarsipkan", "created_at", "updated_at"]
+    },
+    "MutasiInventaris": {
+      "title": "MutasiInventaris",
+      "description": "Riwayat mutasi stok barang non-perangkat secara kronologis.",
+      "type": "object",
+      "properties": {
+        "barang_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barang_nama": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "barang_satuan": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "jenis": { "type": "string", "enum": ["Pengadaan", "Pemakaian", "Penyesuaian"] },
+        "jumlah": { "type": "number" },
+        "arah_penyesuaian": { "type": "string", "enum": ["Tambah", "Kurang"] },
+        "stok_sebelum": { "type": "number" },
+        "stok_sesudah": { "type": "number" },
+        "tanggal": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "referensi_modul": { "type": "string", "enum": ["Perbaikan", "Pemasangan", "-"] },
+        "referensi_id": { "type": "string", "maxLength": 128 },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "dicatat_oleh_id": { "type": "string", "maxLength": 128 },
+        "dicatat_oleh_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["barang_id", "barang_nama", "barang_satuan", "jenis", "jumlah", "stok_sebelum", "stok_sesudah", "tanggal", "dicatat_oleh_id", "dicatat_oleh_nama", "diarsipkan", "created_at", "updated_at"]
+    },
+    "KomentarTugas": {
+      "title": "KomentarTugas",
+      "description": "Komentar pada tugas gangguan, perbaikan, atau pemasangan.",
+      "type": "object",
+      "properties": {
+        "modul_referensi": { "type": "string", "enum": ["layanan_gangguan", "perbaikan", "pemasangan"] },
+        "referensi_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isi": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "foto": { "type": "string", "maxLength": 1000 },
+        "foto_path": { "type": "string", "maxLength": 300 },
+        "pengirim_id": { "type": "string", "maxLength": 128 },
+        "pengirim_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teknisi_terkait_ids": { "type": "array" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["modul_referensi", "referensi_id", "isi", "pengirim_id", "pengirim_nama", "teknisi_terkait_ids", "created_at", "updated_at"]
+    },
+    "PesanLangsung": {
+      "title": "PesanLangsung",
+      "description": "Pesan langsung 1-lawan-1 antar staf aktif.",
+      "type": "object",
+      "properties": {
+        "percakapan_id": { "type": "string", "maxLength": 260 },
+        "partisipan_ids": { "type": "array" },
+        "pengirim_id": { "type": "string", "maxLength": 128 },
+        "pengirim_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "penerima_id": { "type": "string", "maxLength": 128 },
+        "penerima_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "isi": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "foto": { "type": "string", "maxLength": 1000 },
+        "foto_path": { "type": "string", "maxLength": 300 },
+        "dibaca_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["percakapan_id", "partisipan_ids", "pengirim_id", "pengirim_nama", "penerima_id", "penerima_nama", "isi", "created_at", "updated_at"]
+    },
+    "Pengumuman": {
+      "title": "Pengumuman",
+      "description": "Pengumuman internal yang dibuat oleh admin.",
+      "type": "object",
+      "properties": {
+        "judul": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "isi": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "foto": { "type": "string", "maxLength": 1000 },
+        "foto_path": { "type": "string", "maxLength": 300 },
+        "pembuat_id": { "type": "string", "maxLength": 128 },
+        "pembuat_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["judul", "isi", "pembuat_id", "pembuat_nama", "diarsipkan", "created_at", "updated_at"]
+    },
+    "UsulanPerubahan": {
+      "title": "UsulanPerubahan",
+      "description": "Usulan perubahan data master atau nama pengguna oleh teknisi.",
+      "type": "object",
+      "properties": {
+        "modul": { "type": "string", "enum": ["pelanggan", "inventaris_perangkat", "inventaris_non_perangkat", "users"] },
+        "record_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "record_label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "nilai_lama": { "type": "object" },
+        "nilai_usulan": { "type": "object" },
+        "nilai_disetujui": { "type": "object" },
+        "status": { "type": "string", "enum": ["Menunggu", "Disetujui", "Ditolak", "Ditarik"] },
+        "pemohon_id": { "type": "string", "maxLength": 128 },
+        "pemohon_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "peninjau_id": { "type": "string", "maxLength": 128 },
+        "peninjau_nama": { "type": "string", "maxLength": 120 },
+        "alasan_tolak": { "type": "string", "maxLength": 500 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "diputuskan_pada": { "type": "string", "format": "date-time" }
+      },
+      "required": ["modul", "record_id", "record_label", "nilai_lama", "nilai_usulan", "status", "pemohon_id", "pemohon_nama", "created_at", "updated_at"]
+    },
+    "UsulanAktifLock": {
+      "title": "UsulanAktifLock",
+      "description": "Kunci keunikan satu usulan Menunggu per (modul, record_id).",
+      "type": "object",
+      "properties": {
+        "proposal_id": { "type": "string", "maxLength": 128 },
+        "modul": { "type": "string", "enum": ["pelanggan", "inventaris_perangkat", "inventaris_non_perangkat", "users"] },
+        "record_id": { "type": "string", "maxLength": 128 },
+        "pemohon_id": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["proposal_id", "modul", "record_id", "pemohon_id", "created_at"]
+    },
+    "Riwayat": {
+      "title": "Riwayat",
+      "description": "Jejak audit perubahan data yang bersifat append-only dan hanya dapat dilihat admin.",
+      "type": "object",
+      "properties": {
+        "waktu": { "type": "string", "format": "date-time" },
+        "aktor_id": { "type": "string", "maxLength": 128 },
+        "aktor_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "aksi": { "type": "string", "enum": ["tambah", "ubah", "arsip", "pulihkan", "setujui", "tolak", "tarik", "mutasi", "hapus", "ambil_tugas", "absen"] },
+        "modul": { "type": "string", "maxLength": 64 },
+        "record_id": { "type": "string", "maxLength": 128 },
+        "nilai_lama": { "type": "object" },
+        "nilai_baru": { "type": "object" },
+        "catatan": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["waktu", "aktor_id", "aktor_nama", "aksi", "modul", "record_id"]
+    },
+    "Pengaturan": {
+      "title": "Pengaturan",
+      "description": "Konfigurasi operasional aplikasi per kunci.",
+      "type": "object",
+      "properties": {
+        "kunci": { "type": "string", "maxLength": 64 },
+        "nilai": { "type": "string", "maxLength": 1000 },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "updated_by": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["kunci", "nilai", "updated_at", "updated_by"]
+    },
+    "PengaturanRahasia": {
+      "title": "PengaturanRahasia",
+      "description": "Konfigurasi sensitif admin-only untuk sinkron Google Sheets.",
+      "type": "object",
+      "properties": {
+        "webhook_url": { "type": "string", "maxLength": 1000 },
+        "token_masked": { "type": "string", "maxLength": 100 },
+        "webhook_token": { "type": "string", "maxLength": 300 },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "updated_by": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["updated_at", "updated_by"]
+    },
+    "TugasLembur": {
+      "title": "TugasLembur",
+      "description": "Catatan tugas lembur teknisi untuk rekap bulanan.",
+      "type": "object",
+      "properties": {
+        "teknisi_id": { "type": "string", "maxLength": 128 },
+        "teknisi_nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tanggal": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "jam_mulai": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "maxLength": 5 },
+        "jam_selesai": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "maxLength": 5 },
+        "durasi_jam": { "type": "number" },
+        "keterangan": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Menunggu", "Disetujui", "Ditolak"] },
+        "disetujui_oleh_id": { "type": "string", "maxLength": 128 },
+        "diarsipkan": { "type": "boolean" },
+        "diarsipkan_oleh": { "type": "string", "maxLength": 128 },
+        "diarsipkan_pada": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teknisi_id", "teknisi_nama", "tanggal", "jam_mulai", "jam_selesai", "durasi_jam", "keterangan", "status", "diarsipkan", "created_at", "updated_at"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna privat (mengandung email/telepon). Hanya pemilik atau admin yang boleh membaca."
+    },
+    "/users_public/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Direktori nama, peran, dan status aktif staf tanpa PII untuk staf aktif."
+    },
+    "/pelanggan/{pelangganId}": {
+      "schema": { "$ref": "#/entities/Pelanggan" },
+      "description": "Data master pelanggan RT/RW Net."
+    },
+    "/layanan_gangguan/{gangguanId}": {
+      "schema": { "$ref": "#/entities/LayananGangguan" },
+      "description": "Daftar laporan gangguan layanan."
+    },
+    "/absen_hadir/{absenId}": {
+      "schema": { "$ref": "#/entities/AbsenHadir" },
+      "description": "Absensi teknisi dengan ID deterministik {teknisi_id}_{tanggal}_{sesi}."
+    },
+    "/perbaikan/{perbaikanId}": {
+      "schema": { "$ref": "#/entities/Perbaikan" },
+      "description": "Catatan pekerjaan perbaikan lapangan."
+    },
+    "/inventaris_perangkat/{perangkatId}": {
+      "schema": { "$ref": "#/entities/InventarisPerangkat" },
+      "description": "Aset perangkat jaringan per unit."
+    },
+    "/inventaris_non_perangkat/{barangId}": {
+      "schema": { "$ref": "#/entities/InventarisNonPerangkat" },
+      "description": "Barang stok habis pakai."
+    },
+    "/pemasangan/{pemasanganId}": {
+      "schema": { "$ref": "#/entities/Pemasangan" },
+      "description": "Tugas pemasangan baru."
+    },
+    "/mutasi_inventaris/{mutasiId}": {
+      "schema": { "$ref": "#/entities/MutasiInventaris" },
+      "description": "Mutasi stok inventaris non-perangkat."
+    },
+    "/komentar_tugas/{komentarId}": {
+      "schema": { "$ref": "#/entities/KomentarTugas" },
+      "description": "Komentar pada tiket tugas gangguan, perbaikan, dan pemasangan."
+    },
+    "/pesan_langsung/{pesanId}": {
+      "schema": { "$ref": "#/entities/PesanLangsung" },
+      "description": "Pesan langsung 1-lawan-1 antar staf aktif."
+    },
+    "/pengumuman/{pengumumanId}": {
+      "schema": { "$ref": "#/entities/Pengumuman" },
+      "description": "Pengumuman internal dari admin."
+    },
+    "/usulan_perubahan/{usulanId}": {
+      "schema": { "$ref": "#/entities/UsulanPerubahan" },
+      "description": "Usulan perubahan data master dan nama pengguna."
+    },
+    "/usulan_aktif_lock/{lockId}": {
+      "schema": { "$ref": "#/entities/UsulanAktifLock" },
+      "description": "Penjamin keunikan satu usulan Menunggu per record."
+    },
+    "/riwayat/{riwayatId}": {
+      "schema": { "$ref": "#/entities/Riwayat" },
+      "description": "Log audit permanen (hanya baca admin, tidak bisa diubah/dihapus)."
+    },
+    "/pengaturan/{kunci}": {
+      "schema": { "$ref": "#/entities/Pengaturan" },
+      "description": "Pengaturan aplikasi operasional."
+    },
+    "/pengaturan_rahasia/{docId}": {
+      "schema": { "$ref": "#/entities/PengaturanRahasia" },
+      "description": "Konfigurasi webhook Google Sheets khusus admin."
+    },
+    "/tugas_lembur/{lemburId}": {
+      "schema": { "$ref": "#/entities/TugasLembur" },
+      "description": "Catatan tugas lembur teknisi."
+    }
+  }
+}
