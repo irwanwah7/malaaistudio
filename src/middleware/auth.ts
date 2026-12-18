@@ -9,6 +9,7 @@ export interface StaffProfileRow {
   id: string;
   nama: string;
   email: string;
+  pending_email: string | null;
   telepon: string | null;
   role: 'admin' | 'teknisi';
   aktif: boolean;

@@ -1,12 +1,11 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const firebaseApp = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
-export const auth = getAuth(app);
-export const storage = getStorage(app);
+export const auth = getAuth(firebaseApp);
+auth.languageCode = 'id';
 
 export class ApiError extends Error {
   status: number;
@@ -19,9 +18,13 @@ export class ApiError extends Error {
   }
 }
 
+export interface ApiFetchOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
 export async function apiFetch<T = unknown>(
   url: string,
-  options: RequestInit = {}
+  options: ApiFetchOptions = {}
 ): Promise<T> {
   const user = auth.currentUser;
   if (!user) {
@@ -29,43 +32,84 @@ export async function apiFetch<T = unknown>(
   }
   const idToken = await user.getIdToken();
 
-  const headers = new Headers(options.headers || {});
+  const { timeoutMs = 30_000, signal: externalSignal, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
   headers.set('Authorization', `Bearer ${idToken}`);
-  if (options.body && !headers.has('Content-Type')) {
+  if (fetchOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const resp = await fetch(url, {
-    ...options,
-    headers,
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let resp: globalThis.Response;
+  try {
+    resp = await fetch(url, {
+      ...fetchOptions,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(408, 'Waktu tunggu koneksi ke server habis. Periksa jaringan Anda lalu coba lagi.');
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(499, 'Permintaan dibatalkan.');
+    }
+    throw new ApiError(0, 'Gagal terhubung ke server. Periksa koneksi internet Anda.');
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   const text = await resp.text();
-  let parsed: Record<string, unknown> = {};
+  let parsed: Record<string, unknown> | null = null;
   if (text) {
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
+      const rawParsed = JSON.parse(text);
+      if (rawParsed && typeof rawParsed === 'object' && !Array.isArray(rawParsed)) {
+        parsed = rawParsed as Record<string, unknown>;
+      }
     } catch {
-      parsed = {};
+      parsed = null;
     }
   }
 
   if (!resp.ok) {
     const errMsg =
-      typeof parsed.error === 'string' && parsed.error
+      parsed && typeof parsed.error === 'string' && parsed.error
         ? parsed.error
         : `Permintaan gagal (${resp.status}).`;
-    const errCode = typeof parsed.code === 'string' ? parsed.code : undefined;
+    const errCode = parsed && typeof parsed.code === 'string' ? parsed.code : undefined;
     throw new ApiError(resp.status, errMsg, errCode);
   }
 
-  return parsed as T;
+  if (text && parsed === null) {
+    throw new ApiError(502, 'Respon server tidak valid. Silakan coba beberapa saat lagi.');
+  }
+
+  return (parsed ?? {}) as T;
 }
 
 export function toFriendlyIndonesianError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
-    return 'Email atau kata sandi salah.';
+    return 'Nama/email atau kata sandi salah.';
   }
   if (raw.includes('auth/too-many-requests')) {
     return 'Terlalu banyak percobaan login. Silakan tunggu beberapa saat lalu coba lagi.';
@@ -82,14 +126,19 @@ export function toFriendlyIndonesianError(err: unknown): string {
   if (raw.includes('auth/invalid-email')) {
     return 'Format email tidak valid.';
   }
-  if (raw.includes('auth/network-request-failed')) {
-    return 'Koneksi ke server autentikasi gagal. Periksa jaringan internet Anda.';
+  if (
+    raw.includes('auth/network-request-failed') ||
+    raw === 'Failed to fetch' ||
+    raw.includes('NetworkError') ||
+    raw === 'Load failed'
+  ) {
+    return 'Koneksi ke server gagal. Periksa jaringan internet Anda.';
   }
   if (raw.includes('auth/requires-recent-login')) {
     return 'Untuk keamanan, silakan masukkan kata sandi lama Anda untuk verifikasi ulang.';
   }
   if (raw.includes('storage/unauthorized')) {
-    return 'Upload ditolak. Pastikan file berupa JPG/PNG/WebP maksimal 2 MB dan akun aktif.';
+    return 'Upload ditolak. Pastikan file berupa JPG/PNG/WebP maksimal 1 MB dan akun aktif.';
   }
   return raw;
 }

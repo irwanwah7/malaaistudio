@@ -11,6 +11,16 @@ import {
   auth,
   toFriendlyIndonesianError,
 } from '../services/firebaseClient';
+import {
+  detectIOSStandalone,
+  disableBrowserPush,
+  enableBrowserPush,
+  getCurrentPushState,
+  isPushNotificationSupported,
+  sendTestBrowserPush,
+  syncOrSubscribePush,
+  type PushStatusInfo,
+} from '../hooks/usePushNotifications';
 import type {
   AbsenHadir,
   AppSettingsMap,
@@ -19,6 +29,7 @@ import type {
   InventarisPerangkat,
   LayananGangguan,
   MutasiInventaris,
+  OdpTiang,
   PageId,
   Pelanggan,
   Pemasangan,
@@ -39,9 +50,11 @@ export interface ToastMessage {
 }
 
 interface BootstrapResponse {
+  syncVersion?: string;
   profile: UserProfile;
   usersPublic: UserPublic[];
   pelanggan: Pelanggan[];
+  odp: OdpTiang[];
   gangguan: LayananGangguan[];
   absen: AbsenHadir[];
   perbaikan: Perbaikan[];
@@ -56,26 +69,45 @@ interface BootstrapResponse {
   settings: AppSettingsMap;
 }
 
-interface AppContextValue {
+function sameEntityList<T extends { id: string; updated_at?: unknown }>(prev: T[], next: T[]): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i].id !== next[i].id || prev[i].updated_at !== next[i].updated_at) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface AuthSessionSlice {
   firebaseUser: FirebaseUser | null;
   profile: UserProfile | null;
   authLoading: boolean;
   authError: string | null;
   needsBootstrapAdmin: boolean;
   bootstrapAdminProfile: (nama: string) => Promise<void>;
-  loginWithEmail: (email: string, password: string) => Promise<void>;
+  loginWithIdentifier: (identifier: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   clearAuthError: () => void;
+}
 
+export interface AppUiSlice {
   theme: 'light' | 'dark';
   toggleTheme: () => void;
+  hintsEnabled: boolean;
+  setHintsEnabled: (enabled: boolean) => void;
+  toggleHints: () => void;
   activePage: PageId;
   setActivePage: (page: PageId) => void;
   navContextId: string | null;
   setNavContextId: (id: string | null) => void;
+}
 
+export interface OperationalDataSlice {
   usersPublic: UserPublic[];
   pelanggan: Pelanggan[];
+  odp: OdpTiang[];
   gangguan: LayananGangguan[];
   absen: AbsenHadir[];
   perbaikan: Perbaikan[];
@@ -90,7 +122,16 @@ interface AppContextValue {
   settings: AppSettingsMap;
   dataLoading: boolean;
   refreshData: (silent?: boolean) => Promise<void>;
+  upsertPesanMessage: (msg: PesanLangsung) => void;
+  replacePesanMessage: (tempId: string, realMsg: PesanLangsung) => void;
+  removePesanMessage: (id: string) => void;
+  markPesanReadLocal: (ids: string[], readAtIso: string) => void;
+  syncPesanOnly: () => Promise<void>;
+  upsertPelangganLocal: (cust: Pelanggan) => void;
+  upsertPerangkatLocal: (dev: InventarisPerangkat) => void;
+}
 
+export interface NotificationCenterSlice {
   notifications: InAppNotification[];
   unreadNotifCount: number;
   unreadMessageCount: number;
@@ -104,7 +145,18 @@ interface AppContextValue {
   markLocalMutation: (key: string) => void;
   setActiveChatPeerId: (peerId: string | null) => void;
   requestBrowserNotificationPermission: () => Promise<void>;
+  pushStatus: PushStatusInfo;
+  pushBusy: boolean;
+  enablePushNotifications: () => Promise<void>;
+  disablePushNotifications: () => Promise<void>;
+  sendTestPushNotification: () => Promise<void>;
 }
+
+export interface AppContextValue
+  extends AuthSessionSlice,
+    AppUiSlice,
+    OperationalDataSlice,
+    NotificationCenterSlice {}
 
 const DEFAULT_SETTINGS: AppSettingsMap = {
   interval_qr: 30,
@@ -114,6 +166,10 @@ const DEFAULT_SETTINGS: AppSettingsMap = {
   app_nama: 'Malahotspot',
   app_logo_url: '',
   sheets_last_sync: null,
+  riwayat_auto_cleanup_enabled: false,
+  riwayat_retention_days: 90,
+  riwayat_cleanup_interval_hours: 24,
+  riwayat_last_cleanup: null,
 };
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -130,11 +186,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return saved === 'dark' ? 'dark' : 'light';
   });
 
+  const [hintsEnabled, setHintsEnabledState] = useState<boolean>(() => {
+    const saved = localStorage.getItem('malahotspot_hints_enabled');
+    return saved !== 'false';
+  });
+
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [navContextId, setNavContextId] = useState<string | null>(null);
 
   const [usersPublic, setUsersPublic] = useState<UserPublic[]>([]);
   const [pelanggan, setPelanggan] = useState<Pelanggan[]>([]);
+  const [odp, setOdp] = useState<OdpTiang[]>([]);
   const [gangguan, setGangguan] = useState<LayananGangguan[]>([]);
   const [absen, setAbsen] = useState<AbsenHadir[]>([]);
   const [perbaikan, setPerbaikan] = useState<Perbaikan[]>([]);
@@ -151,6 +213,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [notifications, setNotifications] = useState<InAppNotification[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushStatus, setPushStatus] = useState<PushStatusInfo>(() => {
+    const { isIOS, isStandalone } = detectIOSStandalone();
+    return {
+      supported: isPushNotificationSupported(),
+      permission:
+        typeof window !== 'undefined' && 'Notification' in window
+          ? Notification.permission
+          : 'unsupported',
+      isSubscribed: false,
+      isIOS,
+      isStandalone,
+    };
+  });
 
   const localMutationTimestampsRef = useRef<Map<string, number>>(new Map());
   const initialDataSeededRef = useRef(false);
@@ -164,6 +240,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const activePageRef = useRef<PageId>(activePage);
   const activeChatPeerIdRef = useRef<string | null>(null);
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const lastBootstrapAtRef = useRef<number>(0);
+  const lastSyncVersionRef = useRef<string | null>(null);
+  const lastVersionCheckAtRef = useRef<number>(0);
+  const pesanSyncInFlightRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     activePageRef.current = activePage;
@@ -240,18 +320,103 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [navigateToPage, pushToast]
   );
 
-  const requestBrowserNotificationPermission = useCallback(async () => {
-    if (!('Notification' in window)) {
-      pushToast({ type: 'info', title: 'Browser tidak mendukung notifikasi desktop.' });
-      return;
+  const refreshPushState = useCallback(async () => {
+    const state = await getCurrentPushState();
+    setPushStatus(state);
+    return state;
+  }, []);
+
+  const enablePushNotifications = useCallback(async () => {
+    setPushBusy(true);
+    try {
+      localStorage.removeItem('malahotspot_push_opted_out');
+      const res = await enableBrowserPush();
+      await refreshPushState();
+      if (res.ok) {
+        pushToast({
+          type: 'success',
+          title: 'Notifikasi latar belakang aktif',
+          description: 'Anda akan tetap menerima pemberitahuan meski aplikasi sedang ditutup.',
+        });
+      } else if (res.reason === 'unsupported') {
+        const { isIOS, isStandalone } = detectIOSStandalone();
+        pushToast({
+          type: 'info',
+          title: isIOS && !isStandalone ? 'Pasang ke Layar Utama iPhone dahulu' : 'Browser belum mendukung Push',
+          description:
+            isIOS && !isStandalone
+              ? 'Di iPhone/iPad (iOS 16.4+), ketuk Bagikan → Tambahkan ke Layar Utama agar notifikasi aktif.'
+              : 'Gunakan browser Chrome, Edge, atau Firefox versi terbaru.',
+        });
+      } else if (res.reason === 'denied') {
+        pushToast({
+          type: 'error',
+          title: 'Izin notifikasi diblokir',
+          description: 'Aktifkan izin Notifikasi untuk situs ini di pengaturan browser Anda.',
+        });
+      } else {
+        pushToast({
+          type: 'error',
+          title: 'Service Worker belum siap',
+          description: 'Muat ulang halaman sebentar lalu coba aktifkan kembali.',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Gagal mengaktifkan notifikasi',
+        description: toFriendlyIndonesianError(err),
+      });
+    } finally {
+      setPushBusy(false);
     }
-    const result = await Notification.requestPermission();
-    if (result === 'granted') {
-      pushToast({ type: 'success', title: 'Notifikasi browser diaktifkan.' });
-    } else {
-      pushToast({ type: 'info', title: 'Izin notifikasi browser tidak diberikan.' });
+  }, [pushToast, refreshPushState]);
+
+  const disablePushNotifications = useCallback(async () => {
+    setPushBusy(true);
+    try {
+      localStorage.setItem('malahotspot_push_opted_out', 'true');
+      await disableBrowserPush();
+      await refreshPushState();
+      pushToast({
+        type: 'info',
+        title: 'Notifikasi latar belakang dimatikan',
+        description: 'Perangkat ini tidak lagi menerima push notification saat aplikasi ditutup.',
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Gagal mematikan notifikasi',
+        description: toFriendlyIndonesianError(err),
+      });
+    } finally {
+      setPushBusy(false);
+    }
+  }, [pushToast, refreshPushState]);
+
+  const sendTestPushNotification = useCallback(async () => {
+    setPushBusy(true);
+    try {
+      await sendTestBrowserPush();
+      pushToast({
+        type: 'success',
+        title: 'Tes notifikasi dikirim',
+        description: 'Periksa bilah notifikasi perangkat Anda.',
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Gagal mengirim tes notifikasi',
+        description: toFriendlyIndonesianError(err),
+      });
+    } finally {
+      setPushBusy(false);
     }
   }, [pushToast]);
+
+  const requestBrowserNotificationPermission = useCallback(async () => {
+    await enablePushNotifications();
+  }, [enablePushNotifications]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -267,6 +432,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
+  const setHintsEnabled = useCallback((enabled: boolean) => {
+    setHintsEnabledState(enabled);
+    localStorage.setItem('malahotspot_hints_enabled', enabled ? 'true' : 'false');
+  }, []);
+
+  const toggleHints = useCallback(() => {
+    setHintsEnabledState((prev) => {
+      const next = !prev;
+      localStorage.setItem('malahotspot_hints_enabled', next ? 'true' : 'false');
+      return next;
+    });
+  }, []);
+
   const resetSeenRefs = useCallback(() => {
     initialDataSeededRef.current = false;
     seenGangguanRef.current.clear();
@@ -280,6 +458,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const clearAllCollections = useCallback(() => {
     setUsersPublic([]);
     setPelanggan([]);
+    setOdp([]);
     setGangguan([]);
     setAbsen([]);
     setPerbaikan([]);
@@ -294,7 +473,112 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSettings(DEFAULT_SETTINGS);
   }, []);
 
-  // Monitor Firebase Auth + validasi profil via API PostgreSQL
+  const normalizeAndApplyBootstrap = useCallback(
+    (
+      data: BootstrapResponse,
+      overrideUid?: string,
+      overrideRole?: 'admin' | 'teknisi'
+    ): UserProfile => {
+      const nextProfile = data?.profile;
+      if (!nextProfile || typeof nextProfile.id !== 'string') {
+        throw new ApiError(502, 'Data operasional belum lengkap. Mengulangi sinkronisasi...');
+      }
+
+      const normalizedData: BootstrapResponse = {
+        profile: nextProfile,
+        usersPublic: Array.isArray(data.usersPublic) ? data.usersPublic : [],
+        pelanggan: Array.isArray(data.pelanggan) ? data.pelanggan : [],
+        odp: Array.isArray(data.odp) ? data.odp : [],
+        gangguan: Array.isArray(data.gangguan) ? data.gangguan : [],
+        absen: Array.isArray(data.absen) ? data.absen : [],
+        perbaikan: Array.isArray(data.perbaikan) ? data.perbaikan : [],
+        perangkat: Array.isArray(data.perangkat) ? data.perangkat : [],
+        nonPerangkat: Array.isArray(data.nonPerangkat) ? data.nonPerangkat : [],
+        pemasangan: Array.isArray(data.pemasangan) ? data.pemasangan : [],
+        mutasi: Array.isArray(data.mutasi) ? data.mutasi : [],
+        pengumuman: Array.isArray(data.pengumuman) ? data.pengumuman : [],
+        pesan: Array.isArray(data.pesan) ? data.pesan : [],
+        usulan: Array.isArray(data.usulan) ? data.usulan : [],
+        lembur: Array.isArray(data.lembur) ? data.lembur : [],
+        settings: data.settings && typeof data.settings === 'object' ? data.settings : DEFAULT_SETTINGS,
+      };
+
+      setProfile((prev) => {
+        if (
+          prev &&
+          prev.id === nextProfile.id &&
+          prev.nama === nextProfile.nama &&
+          prev.email === nextProfile.email &&
+          (prev.pending_email ?? null) === (nextProfile.pending_email ?? null) &&
+          prev.role === nextProfile.role &&
+          prev.aktif === nextProfile.aktif &&
+          prev.telepon === nextProfile.telepon
+        ) {
+          return prev;
+        }
+        return nextProfile;
+      });
+      setUsersPublic((prev) =>
+        sameEntityList(prev, normalizedData.usersPublic) ? prev : normalizedData.usersPublic
+      );
+      setPelanggan((prev) =>
+        sameEntityList(prev, normalizedData.pelanggan) ? prev : normalizedData.pelanggan
+      );
+      setOdp((prev) => (sameEntityList(prev, normalizedData.odp) ? prev : normalizedData.odp));
+      setGangguan((prev) =>
+        sameEntityList(prev, normalizedData.gangguan) ? prev : normalizedData.gangguan
+      );
+      setAbsen((prev) =>
+        sameEntityList(prev, normalizedData.absen) ? prev : normalizedData.absen
+      );
+      setPerbaikan((prev) =>
+        sameEntityList(prev, normalizedData.perbaikan) ? prev : normalizedData.perbaikan
+      );
+      setPerangkat((prev) =>
+        sameEntityList(prev, normalizedData.perangkat) ? prev : normalizedData.perangkat
+      );
+      setNonPerangkat((prev) =>
+        sameEntityList(prev, normalizedData.nonPerangkat) ? prev : normalizedData.nonPerangkat
+      );
+      setPemasangan((prev) =>
+        sameEntityList(prev, normalizedData.pemasangan) ? prev : normalizedData.pemasangan
+      );
+      setMutasi((prev) =>
+        sameEntityList(prev, normalizedData.mutasi) ? prev : normalizedData.mutasi
+      );
+      setPengumuman((prev) =>
+        sameEntityList(prev, normalizedData.pengumuman) ? prev : normalizedData.pengumuman
+      );
+      setPesan((prev) => {
+        const pendingOptimistic = prev.filter((m) => m.id.startsWith('temp_'));
+        const nextList =
+          pendingOptimistic.length === 0
+            ? normalizedData.pesan
+            : [...pendingOptimistic, ...normalizedData.pesan];
+        return sameEntityList(prev, nextList) ? prev : nextList;
+      });
+      setUsulan((prev) =>
+        sameEntityList(prev, normalizedData.usulan) ? prev : normalizedData.usulan
+      );
+      setLembur((prev) =>
+        sameEntityList(prev, normalizedData.lembur) ? prev : normalizedData.lembur
+      );
+      setSettings((prev) =>
+        JSON.stringify(prev) === JSON.stringify(normalizedData.settings)
+          ? prev
+          : normalizedData.settings
+      );
+      if (typeof data.syncVersion === 'string') {
+        lastSyncVersionRef.current = data.syncVersion;
+      }
+      lastBootstrapAtRef.current = Date.now();
+      lastVersionCheckAtRef.current = Date.now();
+      return nextProfile;
+    },
+    []
+  );
+
+  // Monitor Firebase Auth + muat bootstrap langsung dalam 1 round-trip
   useEffect(() => {
     const authUnsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
@@ -303,6 +587,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!user) {
         setProfile(null);
         setAuthLoading(false);
+        lastBootstrapAtRef.current = 0;
+        lastSyncVersionRef.current = null;
+        lastVersionCheckAtRef.current = 0;
         resetSeenRefs();
         clearAllCollections();
         return;
@@ -310,35 +597,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       setAuthLoading(true);
       try {
-        const me = await apiFetch<{
-          profile: UserProfile | null;
-          reason: 'PROFILE_NOT_FOUND' | 'ACCOUNT_INACTIVE' | null;
-          allowBootstrap: boolean;
-        }>('/api/auth/me');
-
-        if (!me.profile) {
-          if (me.reason === 'PROFILE_NOT_FOUND' && me.allowBootstrap) {
-            setNeedsBootstrapAdmin(true);
-            setProfile(null);
-            setAuthError(null);
-            setAuthLoading(false);
-            return;
-          }
-          await signOut(auth);
-          setProfile(null);
-          setAuthError(
-            me.reason === 'ACCOUNT_INACTIVE'
-              ? 'Akun Anda berstatus nonaktif. Hubungi admin untuk mengaktifkan kembali.'
-              : 'Profil akun tidak ditemukan di sistem. Hubungi admin untuk pembuatan akun.'
-          );
-          setAuthLoading(false);
-          return;
-        }
-
-        setProfile(me.profile);
+        const boot = await apiFetch<BootstrapResponse>('/api/bootstrap');
+        const nextProfile = normalizeAndApplyBootstrap(boot);
+        // Seed initial notification state cleanly on first boot
+        seenGangguanRef.current.clear();
+        seenPerbaikanRef.current.clear();
+        seenPemasanganRef.current.clear();
+        seenPengumumanRef.current.clear();
+        seenPesanRef.current.clear();
+        seenUsulanRef.current.clear();
+        (boot.gangguan || []).forEach((g) => seenGangguanRef.current.set(g.id, g.status));
+        (boot.perbaikan || []).forEach((r) => seenPerbaikanRef.current.set(r.id, r.status));
+        (boot.pemasangan || []).forEach((p) => seenPemasanganRef.current.set(p.id, p.status));
+        (boot.pengumuman || []).forEach((p) => seenPengumumanRef.current.add(p.id));
+        (boot.pesan || []).forEach((p) => seenPesanRef.current.add(p.id));
+        (boot.usulan || []).forEach((u) => seenUsulanRef.current.add(u.id));
+        initialDataSeededRef.current = true;
         setAuthError(null);
         setAuthLoading(false);
+        void nextProfile;
       } catch (err) {
+        if (err instanceof ApiError && err.status === 403 && err.code === 'PROFILE_NOT_FOUND') {
+          try {
+            const me = await apiFetch<{
+              profile: UserProfile | null;
+              reason: 'PROFILE_NOT_FOUND' | 'ACCOUNT_INACTIVE' | null;
+              allowBootstrap: boolean;
+            }>('/api/auth/me');
+            if (!me.profile && me.reason === 'PROFILE_NOT_FOUND' && me.allowBootstrap) {
+              setNeedsBootstrapAdmin(true);
+              setProfile(null);
+              setAuthError(null);
+              setAuthLoading(false);
+              return;
+            }
+          } catch {
+            // Fall through ke signOut
+          }
+        }
         await signOut(auth);
         setProfile(null);
         setAuthError(toFriendlyIndonesianError(err));
@@ -347,7 +643,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => authUnsub();
-  }, [clearAllCollections, resetSeenRefs]);
+  }, [clearAllCollections, normalizeAndApplyBootstrap, resetSeenRefs]);
 
   const bootstrapAdminProfile = useCallback(async (nama: string) => {
     if (!auth.currentUser) throw new Error('Belum login.');
@@ -363,17 +659,67 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
   }, []);
 
-  const loginWithEmail = useCallback(async (email: string, password: string) => {
+  const loginWithIdentifier = useCallback(async (identifier: string, password: string) => {
     setAuthError(null);
-    await signInWithEmailAndPassword(auth, email.trim(), password);
+    const trimmed = identifier.trim();
+    if (!trimmed || !password) {
+      throw new Error('Masukkan nama atau email dan kata sandi Anda.');
+    }
+
+    let resolvedEmail = trimmed;
+    if (!trimmed.includes('@')) {
+      const resp = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: trimmed, password }),
+      });
+      const text = await resp.text();
+      let parsed: Record<string, unknown> = {};
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+      }
+      if (!resp.ok) {
+        const msg =
+          typeof parsed.error === 'string' && parsed.error
+            ? parsed.error
+            : `Permintaan gagal (${resp.status}).`;
+        throw new ApiError(resp.status, msg);
+      }
+      if (typeof parsed.email !== 'string' || !parsed.email) {
+        throw new Error('Gagal memverifikasi akun.');
+      }
+      resolvedEmail = parsed.email;
+    }
+
+    await signInWithEmailAndPassword(auth, resolvedEmail, password);
   }, []);
 
   const logout = useCallback(async () => {
+    try {
+      if (isPushNotificationSupported() && auth.currentUser) {
+        const reg = await navigator.serviceWorker.ready.catch(() => null);
+        const sub = reg ? await reg.pushManager.getSubscription().catch(() => null) : null;
+        if (sub?.endpoint) {
+          await apiFetch('/api/push/unsubscribe', {
+            method: 'DELETE',
+            body: JSON.stringify({ endpoint: sub.endpoint }),
+          }).catch(() => undefined);
+        }
+      }
+    } catch {
+      // Abaikan kegagalan cleanup push saat logout
+    }
     await signOut(auth);
     setProfile(null);
     setNotifications([]);
     setNavContextId(null);
     setActivePage('dashboard');
+    lastSyncVersionRef.current = null;
+    lastVersionCheckAtRef.current = 0;
     resetSeenRefs();
     clearAllCollections();
   }, [clearAllCollections, resetSeenRefs]);
@@ -553,38 +899,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!silent) setDataLoading(true);
         try {
           const data = await apiFetch<BootstrapResponse>('/api/bootstrap');
-          setProfile((prev) => {
-            if (
-              prev &&
-              prev.nama === data.profile.nama &&
-              prev.role === data.profile.role &&
-              prev.aktif === data.profile.aktif &&
-              prev.telepon === data.profile.telepon
-            ) {
-              return prev;
-            }
-            return data.profile;
-          });
-          setUsersPublic(data.usersPublic);
-          setPelanggan(data.pelanggan);
-          setGangguan(data.gangguan);
-          setAbsen(data.absen);
-          setPerbaikan(data.perbaikan);
-          setPerangkat(data.perangkat);
-          setNonPerangkat(data.nonPerangkat);
-          setPemasangan(data.pemasangan);
-          setMutasi(data.mutasi);
-          setPengumuman(data.pengumuman);
-          setPesan(data.pesan);
-          setUsulan(data.usulan);
-          setLembur(data.lembur);
-          setSettings(data.settings);
-          processNotificationsFromSnapshot(data, profileId, profileRole);
+          const nextProfile = normalizeAndApplyBootstrap(data);
+          const normalizedData: BootstrapResponse = {
+            profile: nextProfile,
+            usersPublic: Array.isArray(data.usersPublic) ? data.usersPublic : [],
+            odp: Array.isArray(data.odp) ? data.odp : [],
+            pelanggan: Array.isArray(data.pelanggan) ? data.pelanggan : [],
+            gangguan: Array.isArray(data.gangguan) ? data.gangguan : [],
+            absen: Array.isArray(data.absen) ? data.absen : [],
+            perbaikan: Array.isArray(data.perbaikan) ? data.perbaikan : [],
+            perangkat: Array.isArray(data.perangkat) ? data.perangkat : [],
+            nonPerangkat: Array.isArray(data.nonPerangkat) ? data.nonPerangkat : [],
+            pemasangan: Array.isArray(data.pemasangan) ? data.pemasangan : [],
+            mutasi: Array.isArray(data.mutasi) ? data.mutasi : [],
+            pengumuman: Array.isArray(data.pengumuman) ? data.pengumuman : [],
+            pesan: Array.isArray(data.pesan) ? data.pesan : [],
+            usulan: Array.isArray(data.usulan) ? data.usulan : [],
+            lembur: Array.isArray(data.lembur) ? data.lembur : [],
+            settings: data.settings && typeof data.settings === 'object' ? data.settings : DEFAULT_SETTINGS,
+          };
+          processNotificationsFromSnapshot(normalizedData, profileId, profileRole);
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
             await signOut(auth);
             setProfile(null);
             setAuthError(err.message);
+          } else if (
+            msg.includes('auth/user-token-expired') ||
+            msg.includes('auth/invalid-user-token')
+          ) {
+            await signOut(auth);
+            setProfile(null);
+            setAuthError('Sesi akun diperbarui. Silakan masuk kembali dengan email baru atau nama Anda.');
           } else if (!silent) {
             console.error('Failed loading operational data:', err);
           }
@@ -597,23 +944,161 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshInFlightRef.current = promise;
       await promise;
     },
-    [processNotificationsFromSnapshot, profileId, profileRole]
+    [normalizeAndApplyBootstrap, processNotificationsFromSnapshot, profileId, profileRole]
   );
 
-  // Muat data awal + polling ringan tiap 15 detik saat tab aktif + refresh saat window fokus
+  const upsertPesanMessage = useCallback((msg: PesanLangsung) => {
+    seenPesanRef.current.add(msg.id);
+    setPesan((prev) => {
+      const idx = prev.findIndex((item) => item.id === msg.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = msg;
+        return next;
+      }
+      return [msg, ...prev];
+    });
+  }, []);
+
+  const replacePesanMessage = useCallback((tempId: string, realMsg: PesanLangsung) => {
+    seenPesanRef.current.add(realMsg.id);
+    setPesan((prev) => {
+      const filtered = prev.filter((item) => item.id !== tempId && item.id !== realMsg.id);
+      return [realMsg, ...filtered];
+    });
+  }, []);
+
+  const removePesanMessage = useCallback((id: string) => {
+    setPesan((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const markPesanReadLocal = useCallback((ids: string[], readAtIso: string) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setPesan((prev) =>
+      prev.map((m) => (idSet.has(m.id) && !m.dibaca_pada ? { ...m, dibaca_pada: readAtIso } : m))
+    );
+  }, []);
+
+  const upsertPelangganLocal = useCallback((cust: Pelanggan) => {
+    setPelanggan((prev) => {
+      const filtered = prev.filter((item) => item.id !== cust.id);
+      return [...filtered, cust].sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+    });
+  }, []);
+
+  const upsertPerangkatLocal = useCallback((dev: InventarisPerangkat) => {
+    setPerangkat((prev) => {
+      const filtered = prev.filter((item) => item.id !== dev.id);
+      return [...filtered, dev].sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+    });
+  }, []);
+
+  const syncPesanOnly = useCallback(async () => {
+    if (!profileId || !auth.currentUser) return;
+    if (pesanSyncInFlightRef.current) {
+      await pesanSyncInFlightRef.current;
+      return;
+    }
+
+    const promise = (async () => {
+      try {
+        const res = await apiFetch<{ items: PesanLangsung[] }>('/api/pesan');
+        const items = Array.isArray(res.items) ? res.items : [];
+
+        if (initialDataSeededRef.current) {
+          for (const msg of items) {
+            if (!seenPesanRef.current.has(msg.id)) {
+              seenPesanRef.current.add(msg.id);
+              if (
+                msg.penerima_id === profileId &&
+                !msg.dibaca_pada &&
+                !wasRecentLocalMutation(`pesan:${msg.id}`) &&
+                !wasRecentLocalMutation('pesan:*')
+              ) {
+                const viewingThisChat =
+                  activePageRef.current === 'pesan' &&
+                  activeChatPeerIdRef.current === msg.pengirim_id &&
+                  (typeof document === 'undefined' || !document.hidden);
+                if (!viewingThisChat) {
+                  pushEventNotification({
+                    title: 'Pesan Baru Masuk',
+                    body: `Dari ${msg.pengirim_nama}`,
+                    targetPage: 'pesan',
+                    senderId: msg.pengirim_id,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        setPesan((prev) => {
+          const pendingOptimistic = prev.filter((m) => m.id.startsWith('temp_'));
+          const next = pendingOptimistic.length > 0 ? [...pendingOptimistic, ...items] : items;
+          if (
+            prev.length === next.length &&
+            prev.every(
+              (m, i) =>
+                m.id === next[i].id &&
+                m.isi === next[i].isi &&
+                m.dibaca_pada === next[i].dibaca_pada &&
+                m.updated_at === next[i].updated_at
+            )
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      } catch {
+        // Abaikan error sementara saat polling pesan ringan
+      } finally {
+        pesanSyncInFlightRef.current = null;
+      }
+    })();
+
+    pesanSyncInFlightRef.current = promise;
+    await promise;
+  }, [profileId, pushEventNotification, wasRecentLocalMutation]);
+
+  const checkBackgroundSync = useCallback(async () => {
+    if (!profileId || !profileRole || !auth.currentUser) return;
+    if (refreshInFlightRef.current) return;
+    const now = Date.now();
+    if (now - lastVersionCheckAtRef.current < 8_000) return;
+    lastVersionCheckAtRef.current = now;
+
+    try {
+      const res = await apiFetch<{ version?: string }>('/api/sync-version');
+      if (
+        res.version &&
+        lastSyncVersionRef.current &&
+        res.version === lastSyncVersionRef.current
+      ) {
+        return;
+      }
+      await refreshData(true);
+    } catch {
+      // Abaikan error jaringan sementara saat cek sinkronisasi latar belakang
+    }
+  }, [profileId, profileRole, refreshData]);
+
+  // Muat data awal (hanya jika belum dimuat saat login) + cek sinkronisasi ringan tiap 30 detik
   useEffect(() => {
     if (!profileId || !profileRole) return;
-    refreshData(false);
+    if (Date.now() - lastBootstrapAtRef.current > 3_000) {
+      refreshData(false);
+    }
 
     const pollTimer = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        refreshData(true);
+        void checkBackgroundSync();
       }
-    }, 15_000);
+    }, 30_000);
 
     const onFocusOrVisible = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        refreshData(true);
+        void checkBackgroundSync();
       }
     };
 
@@ -625,7 +1110,69 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [profileId, profileRole, refreshData]);
+  }, [checkBackgroundSync, profileId, profileRole, refreshData]);
+
+  // Sinkronisasi status Web Push saat login & tangani klik notifikasi Service Worker
+  useEffect(() => {
+    if (!profileId || !profileRole) return;
+    let cancelled = false;
+
+    const runSync = async () => {
+      const optedOut = localStorage.getItem('malahotspot_push_opted_out') === 'true';
+      if (
+        !optedOut &&
+        isPushNotificationSupported() &&
+        Notification.permission === 'granted'
+      ) {
+        await syncOrSubscribePush(true).catch(() => false);
+      }
+      if (!cancelled) {
+        await refreshPushState();
+      }
+    };
+    void runSync();
+
+    // Tangani deep-link ?page=...&sender=... saat membuka aplikasi dari notifikasi tertutup
+    if (typeof window !== 'undefined' && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const targetPage = params.get('page') as PageId | null;
+      const sender = params.get('sender');
+      if (targetPage) {
+        if (targetPage === 'pesan' && sender) {
+          setNavContextId(sender);
+        }
+        navigateToPage(targetPage);
+        params.delete('page');
+        params.delete('sender');
+        const cleaned = params.toString();
+        const nextUrl = `${window.location.pathname}${cleaned ? `?${cleaned}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | { type?: string; targetPage?: PageId; senderId?: string | null }
+        | undefined;
+      if (data?.type === 'MALAHOTSPOT_OPEN_NOTIFICATION' && data.targetPage) {
+        if (data.targetPage === 'pesan' && data.senderId) {
+          setNavContextId(data.senderId);
+        }
+        navigateToPage(data.targetPage);
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      cancelled = true;
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [navigateToPage, profileId, profileRole, refreshPushState]);
 
   const unreadMessageCount = useMemo(() => {
     if (!profile) return 0;
@@ -658,57 +1205,151 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setActivePage(n.targetPage);
   }, []);
 
-  const value: AppContextValue = {
-    firebaseUser,
-    profile,
-    authLoading,
-    authError,
-    needsBootstrapAdmin,
-    bootstrapAdminProfile,
-    loginWithEmail,
-    logout,
-    clearAuthError,
-    theme,
-    toggleTheme,
-    activePage,
-    setActivePage: navigateToPage,
-    navContextId,
-    setNavContextId,
-    usersPublic,
-    pelanggan,
-    gangguan,
-    absen,
-    perbaikan,
-    perangkat,
-    nonPerangkat,
-    pemasangan,
-    mutasi,
-    pengumuman,
-    pesan,
-    usulan,
-    lembur,
-    settings,
-    dataLoading,
-    refreshData,
-    notifications,
-    unreadNotifCount,
-    unreadMessageCount,
-    pendingProposalCount,
-    markAllNotifRead,
-    openNotification,
-    toasts,
-    pushToast,
-    dismissToast,
-    markLocalMutation,
-    setActiveChatPeerId,
-    requestBrowserNotificationPermission,
-  };
+  const value = useMemo<AppContextValue>(
+    () => ({
+      firebaseUser,
+      profile,
+      authLoading,
+      authError,
+      needsBootstrapAdmin,
+      bootstrapAdminProfile,
+      loginWithIdentifier,
+      logout,
+      clearAuthError,
+      theme,
+      toggleTheme,
+      hintsEnabled,
+      setHintsEnabled,
+      toggleHints,
+      activePage,
+      setActivePage: navigateToPage,
+      navContextId,
+      setNavContextId,
+      usersPublic,
+      pelanggan,
+      odp,
+      gangguan,
+      absen,
+      perbaikan,
+      perangkat,
+      nonPerangkat,
+      pemasangan,
+      mutasi,
+      pengumuman,
+      pesan,
+      usulan,
+      lembur,
+      settings,
+      dataLoading,
+      refreshData,
+      upsertPesanMessage,
+      replacePesanMessage,
+      removePesanMessage,
+      markPesanReadLocal,
+      syncPesanOnly,
+      upsertPelangganLocal,
+      upsertPerangkatLocal,
+      notifications,
+      unreadNotifCount,
+      unreadMessageCount,
+      pendingProposalCount,
+      markAllNotifRead,
+      openNotification,
+      toasts,
+      pushToast,
+      dismissToast,
+      markLocalMutation,
+      setActiveChatPeerId,
+      requestBrowserNotificationPermission,
+      pushStatus,
+      pushBusy,
+      enablePushNotifications,
+      disablePushNotifications,
+      sendTestPushNotification,
+    }),
+    [
+      firebaseUser,
+      profile,
+      authLoading,
+      authError,
+      needsBootstrapAdmin,
+      bootstrapAdminProfile,
+      loginWithIdentifier,
+      logout,
+      clearAuthError,
+      theme,
+      toggleTheme,
+      hintsEnabled,
+      setHintsEnabled,
+      toggleHints,
+      activePage,
+      navigateToPage,
+      navContextId,
+      usersPublic,
+      pelanggan,
+      odp,
+      gangguan,
+      absen,
+      perbaikan,
+      perangkat,
+      nonPerangkat,
+      pemasangan,
+      mutasi,
+      pengumuman,
+      pesan,
+      usulan,
+      lembur,
+      settings,
+      dataLoading,
+      refreshData,
+      upsertPesanMessage,
+      replacePesanMessage,
+      removePesanMessage,
+      markPesanReadLocal,
+      syncPesanOnly,
+      upsertPelangganLocal,
+      upsertPerangkatLocal,
+      notifications,
+      unreadNotifCount,
+      unreadMessageCount,
+      pendingProposalCount,
+      markAllNotifRead,
+      openNotification,
+      toasts,
+      pushToast,
+      dismissToast,
+      markLocalMutation,
+      setActiveChatPeerId,
+      requestBrowserNotificationPermission,
+      pushStatus,
+      pushBusy,
+      enablePushNotifications,
+      disablePushNotifications,
+      sendTestPushNotification,
+    ]
+  );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
 
-export function useApp() {
+export function useApp(): AppContextValue {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error('useApp harus digunakan di dalam AppProvider');
   return ctx;
+}
+
+export function useAuthSession(): AuthSessionSlice {
+  return useApp();
+}
+
+export function useAppUi(): AppUiSlice {
+  return useApp();
+}
+
+export function useOperationalData(): OperationalDataSlice {
+  return useApp();
+}
+
+export function useNotificationCenter(): NotificationCenterSlice {
+  return useApp();
 }

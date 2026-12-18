@@ -3,24 +3,30 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  Cable,
   CalendarCheck,
   ClipboardList,
   GitPullRequest,
   Megaphone,
+  ShieldAlert,
   Users,
   Wrench,
 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
-import { formatWitaReadable, getTodayWita } from '../../utils/wita';
+import { computeDeviceHealthMap, computeOdpSummaries } from '../../utils/deviceHealth';
+import { extractKeluhanSummary } from '../../utils/keluhanFormat';
+import { formatWitaReadable, getTodayWita, timestampToMillis } from '../../utils/wita';
 
 export function DashboardPage() {
   const {
     profile,
     pelanggan,
+    odp,
     gangguan,
     perbaikan,
     pemasangan,
     absen,
+    perangkat,
     nonPerangkat,
     usulan,
     pengumuman,
@@ -39,8 +45,30 @@ export function DashboardPage() {
   const stokMenipis = nonPerangkat.filter(
     (b) => !b.diarsipkan && b.stok_minimum !== null && b.stok_minimum !== undefined && b.stok <= b.stok_minimum
   );
+  const gangguanLewatSla = gangguanTerbuka.filter((g) => {
+    if (g.status !== 'Baru' || g.ditugaskan_ke_id) return false;
+    const createdMs = timestampToMillis(g.created_at);
+    return createdMs > 0 && Date.now() - createdMs >= 60 * 60 * 1000;
+  });
   const usulanMenunggu = usulan.filter((u) => u.status === 'Menunggu');
   const latestPengumuman = pengumuman.filter((p) => !p.diarsipkan).slice(0, 3);
+  const odpTerdampak = computeOdpSummaries(
+    odp.filter((o) => !o.diarsipkan),
+    pelanggan,
+    gangguan
+  ).filter((s) => s.activeGangguanCount > 0);
+  const deviceHealthValues = Array.from(
+    computeDeviceHealthMap(
+      perangkat.filter((d) => !d.diarsipkan),
+      pelanggan,
+      gangguan,
+      perbaikan
+    ).values()
+  );
+  const perangkatBerulang = deviceHealthValues.filter((h) => h.level === 'berulang').length;
+  const garansiKritis = deviceHealthValues.filter(
+    (h) => h.warranty.state === 'segera_habis' || h.warranty.state === 'habis'
+  ).length;
 
   const kpis = [
     {
@@ -109,7 +137,7 @@ export function DashboardPage() {
               onClick={() => setActivePage('tugas_saya')}
               className="text-xs font-medium text-sky-600 dark:text-sky-400 inline-flex items-center gap-1 hover:underline"
             >
-              Buka Tugas Saya
+              {profile.role === 'admin' ? 'Buka Tugas Teknisi' : 'Buka Tugas Saya'}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -127,7 +155,7 @@ export function DashboardPage() {
                       Gangguan · {g.pelanggan_nama}
                     </p>
                     <p className="text-xs text-slate-500 truncate">
-                      {g.keluhan} · {g.ditugaskan_ke_nama ? `Teknisi: ${g.ditugaskan_ke_nama}` : 'Belum ditugaskan'}
+                      {extractKeluhanSummary(g.keluhan)} · {g.ditugaskan_ke_nama ? `Teknisi: ${g.ditugaskan_ke_nama}` : 'Belum ditugaskan'}
                     </p>
                   </div>
                   <span className="text-xs font-medium text-amber-700 dark:text-amber-400 shrink-0">
@@ -190,6 +218,25 @@ export function DashboardPage() {
             <div className="space-y-2.5 text-sm">
               <button
                 type="button"
+                onClick={() => setActivePage('layanan_gangguan')}
+                className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              >
+                <span className="flex items-center gap-2 text-xs font-medium">
+                  <Activity className={`w-4 h-4 ${gangguanLewatSla.length > 0 ? 'text-rose-600' : 'text-slate-500'}`} />
+                  Gangguan Belum Diambil (&gt; 1 Jam)
+                </span>
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    gangguanLewatSla.length > 0
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {gangguanLewatSla.length}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setActivePage('inventaris_non_perangkat')}
                 className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
@@ -225,6 +272,38 @@ export function DashboardPage() {
                 </span>
                 <span className="font-mono font-semibold tabular-nums">
                   {activePemasangan.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePage('odp')}
+                className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              >
+                <span className="flex items-center gap-2 text-xs font-medium">
+                  <Cable className={`w-4 h-4 ${odpTerdampak.length > 0 ? 'text-violet-600' : 'text-slate-500'}`} />
+                  ODP Terdampak Gangguan
+                </span>
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    odpTerdampak.length > 0
+                      ? 'text-violet-700 dark:text-violet-400'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {odpTerdampak.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePage('inventaris_perangkat')}
+                className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              >
+                <span className="flex items-center gap-2 text-xs font-medium">
+                  <ShieldAlert className={`w-4 h-4 ${perangkatBerulang > 0 || garansiKritis > 0 ? 'text-rose-600' : 'text-slate-500'}`} />
+                  Perangkat Berulang / Garansi Kritis
+                </span>
+                <span className="font-mono font-semibold tabular-nums text-rose-700 dark:text-rose-400">
+                  {perangkatBerulang} / {garansiKritis}
                 </span>
               </button>
             </div>

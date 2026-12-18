@@ -4,15 +4,19 @@ import {
   ArrowLeftRight,
   Bell,
   Box,
+  Cable,
   CalendarCheck,
   CheckSquare,
   ClipboardList,
   Clock,
   FileBarChart2,
+  Flag,
   GitPullRequest,
+  HelpCircle,
   History,
   LayoutDashboard,
   LogOut,
+  MapPin,
   Megaphone,
   Menu,
   MessageSquare,
@@ -28,12 +32,15 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
+import { AppHintOverlay } from './AppHintOverlay';
+import { OfflineIndicator, PWAInstallButton } from './PWAControls';
 import type { PageId } from '../types/malahotspot';
 
 interface NavItem {
   id: PageId;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  hint: string;
   adminOnly?: boolean;
   badge?: number;
 }
@@ -48,6 +55,8 @@ const PAGE_TITLES: Record<PageId, string> = {
   pesan: 'Pesan Langsung',
   profil_saya: 'Profil Saya',
   pelanggan: 'Data Pelanggan',
+  odp: 'ODP / Tiang Distribusi',
+  peta_pelanggan: 'Peta Pelanggan & Tugas',
   layanan_gangguan: 'Layanan Gangguan',
   absen_hadir: 'Absen Hadir',
   perbaikan: 'Perbaikan Lapangan',
@@ -59,6 +68,7 @@ const PAGE_TITLES: Record<PageId, string> = {
   riwayat: 'Riwayat Audit',
   pengaturan: 'Pengaturan Sistem',
   pengguna: 'Kelola Pengguna',
+  laporkan_developer: 'Laporkan & Saran ke Developer',
 };
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -67,6 +77,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     logout,
     theme,
     toggleTheme,
+    hintsEnabled,
+    toggleHints,
+    pushToast,
     activePage,
     setActivePage,
     settings,
@@ -76,7 +89,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     pendingProposalCount,
     markAllNotifRead,
     openNotification,
-    requestBrowserNotificationPermission,
+    pushStatus,
+    pushBusy,
+    enablePushNotifications,
+    sendTestPushNotification,
     toasts,
     dismissToast,
   } = useApp();
@@ -110,46 +126,174 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     {
       title: 'Utama',
       items: [
-        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-        { id: 'tugas_saya', label: 'Tugas Saya', icon: CheckSquare },
-        { id: 'tugas_lembur', label: 'Tugas Lembur', icon: Clock },
-        { id: 'rekap_bulanan', label: 'Rekap Bulanan', icon: FileBarChart2, adminOnly: true },
-        { id: 'qr_absen', label: 'QR Absen', icon: QrCode },
+        {
+          id: 'dashboard',
+          label: 'Dashboard',
+          icon: LayoutDashboard,
+          hint: 'Ringkasan status operasional hari ini, jumlah gangguan terbuka, perbaikan, dan absen.',
+        },
+        {
+          id: 'tugas_saya',
+          label: isAdmin ? 'Tugas Teknisi' : 'Tugas Saya',
+          icon: CheckSquare,
+          hint: isAdmin
+            ? 'Pantau beban dan daftar tugas gangguan, perbaikan, dan pemasangan per teknisi.'
+            : 'Lihat semua tugas gangguan, perbaikan, dan pemasangan yang ditugaskan kepada Anda.',
+        },
+        {
+          id: 'tugas_lembur',
+          label: 'Tugas Lembur',
+          icon: Clock,
+          hint: 'Catat atau kelola jadwal dan hitungan jam tugas lembur tim teknisi.',
+        },
+        {
+          id: 'rekap_bulanan',
+          label: 'Rekap Bulanan',
+          icon: FileBarChart2,
+          hint: 'Lihat laporan bulanan kehadiran, lembur, gangguan, dan pemasangan serta cetak rekap.',
+          adminOnly: true,
+        },
+        {
+          id: 'qr_absen',
+          label: 'QR Absen',
+          icon: QrCode,
+          hint: isAdmin
+            ? 'Tampilkan QR Code absen dinamis agar teknisi dapat memindai kehadiran sesi Pagi/Siang.'
+            : 'Pindai QR Code dari Admin untuk mencatat absen kehadiran kerja secara cepat.',
+        },
       ],
     },
     {
       title: 'Operasional',
       items: [
-        { id: 'pelanggan', label: 'Pelanggan', icon: Users },
-        { id: 'layanan_gangguan', label: 'Layanan Gangguan', icon: Activity },
-        { id: 'perbaikan', label: 'Perbaikan', icon: Wrench },
-        { id: 'pemasangan', label: 'Pemasangan', icon: ClipboardList },
-        { id: 'absen_hadir', label: 'Absen Hadir', icon: CalendarCheck },
+        {
+          id: 'pelanggan',
+          label: 'Pelanggan',
+          icon: Users,
+          hint: 'Database pelanggan RT/RW Net: nama, WA, SN perangkat, VLAN, lokasi Maps, dan foto rumah.',
+        },
+        {
+          id: 'odp',
+          label: 'ODP / Tiang',
+          icon: Cable,
+          hint: 'Kelola daftar ODP / Tiang distribusi, kapasitas port splitter, dan pelanggan yang terhubung.',
+        },
+        {
+          id: 'peta_pelanggan',
+          label: 'Peta Pelanggan',
+          icon: MapPin,
+          hint: 'Peta sebaran lokasi pelanggan beserta penanda gangguan dan pemasangan aktif.',
+        },
+        {
+          id: 'layanan_gangguan',
+          label: 'Layanan Gangguan',
+          icon: Activity,
+          hint: 'Catat tiket gangguan pelanggan, tugaskan teknisi utama/pendamping, dan pantau penyelesaian.',
+        },
+        {
+          id: 'perbaikan',
+          label: 'Perbaikan',
+          icon: Wrench,
+          hint: 'Dokumentasi perbaikan lapangan lengkap dengan foto sebelum & sesudah pengerjaan.',
+        },
+        {
+          id: 'pemasangan',
+          label: 'Pemasangan',
+          icon: ClipboardList,
+          hint: 'Jadwal dan progres pemasangan pelanggan baru beserta teknisi yang bertugas.',
+        },
+        {
+          id: 'absen_hadir',
+          label: 'Absen Hadir',
+          icon: CalendarCheck,
+          hint: 'Daftar catatan kehadiran staf harian (sesi Pagi dan Siang zona waktu WITA).',
+        },
       ],
     },
     {
       title: 'Inventaris',
       items: [
-        { id: 'inventaris_perangkat', label: 'Perangkat (Aset)', icon: Router },
-        { id: 'inventaris_non_perangkat', label: 'Non-Perangkat', icon: Box },
-        { id: 'mutasi_inventaris', label: 'Mutasi Inventaris', icon: ArrowLeftRight },
+        {
+          id: 'inventaris_perangkat',
+          label: 'Perangkat (Aset)',
+          icon: Router,
+          hint: 'Data aset perangkat bernomor seri (ONT, router, ODP/switch) beserta foto dan pemegangnya.',
+        },
+        {
+          id: 'inventaris_non_perangkat',
+          label: 'Non-Perangkat',
+          icon: Box,
+          hint: 'Stok bahan habis pakai seperti kabel dropcore, konektor, klem, dan batas stok minimum.',
+        },
+        {
+          id: 'mutasi_inventaris',
+          label: 'Mutasi Inventaris',
+          icon: ArrowLeftRight,
+          hint: 'Catatan barang masuk, keluar, pemasangan, atau pengembalian perangkat dan bahan.',
+        },
       ],
     },
     {
       title: 'Komunikasi & Kontrol',
       items: [
-        { id: 'pengumuman', label: 'Pengumuman', icon: Megaphone },
-        { id: 'pesan', label: 'Pesan Langsung', icon: MessageSquare, badge: unreadMessageCount },
+        {
+          id: 'pengumuman',
+          label: 'Pengumuman',
+          icon: Megaphone,
+          hint: 'Papan informasi dan pengumuman resmi internal untuk seluruh teknisi dan admin.',
+        },
+        {
+          id: 'pesan',
+          label: 'Pesan Langsung',
+          icon: MessageSquare,
+          hint: 'Chat langsung antar rekan kerja (gaya WhatsApp) lengkap dengan kirim foto lapangan.',
+          badge: unreadMessageCount,
+        },
         {
           id: 'usulan_perubahan',
           label: 'Usulan Perubahan',
           icon: GitPullRequest,
+          hint: 'Tinjau atau ajukan usulan koreksi data dan pengarsipan sebelum diterapkan permanen.',
           badge: isAdmin ? pendingProposalCount : undefined,
         },
-        { id: 'riwayat', label: 'Riwayat Audit', icon: History, adminOnly: true },
-        { id: 'pengguna', label: 'Kelola Pengguna', icon: UserCog, adminOnly: true },
-        { id: 'pengaturan', label: 'Pengaturan', icon: Settings, adminOnly: true },
-        { id: 'profil_saya', label: 'Profil Saya', icon: UserCircle },
+        {
+          id: 'riwayat',
+          label: 'Riwayat Audit',
+          icon: History,
+          hint: 'Log jejak perubahan seluruh aktivitas tambah, ubah, arsip, dan persetujuan.',
+          adminOnly: true,
+        },
+        {
+          id: 'pengguna',
+          label: 'Kelola Pengguna',
+          icon: UserCog,
+          hint: 'Tambah akun teknisi/admin baru, ubah peran, atau nonaktifkan akses akun staf.',
+          adminOnly: true,
+        },
+        {
+          id: 'pengaturan',
+          label: 'Pengaturan',
+          icon: Settings,
+          hint: 'Monitoring kuota free tier, identitas app, QR secret, Google Sheets, dan foto Google Drive.',
+          adminOnly: true,
+        },
+        {
+          id: 'profil_saya',
+          label: 'Profil Saya',
+          icon: UserCircle,
+          hint: 'Ubah email login, kata sandi, notifikasi latar belakang, dan petunjuk aplikasi.',
+        },
+      ],
+    },
+    {
+      title: 'Bantuan & Masukan',
+      items: [
+        {
+          id: 'laporkan_developer',
+          label: 'Laporkan / Saran',
+          icon: Flag,
+          hint: 'Kirim laporan bug, kendala, atau saran fitur baru langsung ke developer.',
+        },
       ],
     },
   ];
@@ -205,6 +349,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <button
                     key={item.id}
                     type="button"
+                    data-hint={item.hint}
                     onClick={() => handleSelectPage(item.id)}
                     className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                       active
@@ -248,7 +393,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={logout}
-            title="Keluar dari akun"
+            data-hint="Keluar dari akun Malahotspot Anda di perangkat ini."
+            aria-label="Keluar dari akun"
             className="p-2 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors shrink-0"
           >
             <LogOut className="w-4 h-4" />
@@ -291,15 +437,54 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Menu className="w-5 h-5" />
             </button>
             <h2 className="text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100 truncate">
-              {PAGE_TITLES[activePage]}
+              {activePage === 'tugas_saya' && isAdmin ? 'Tugas Teknisi' : PAGE_TITLES[activePage]}
             </h2>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !hintsEnabled;
+                toggleHints();
+                pushToast({
+                  type: 'info',
+                  title: next ? 'Petunjuk aplikasi diaktifkan' : 'Petunjuk aplikasi dimatikan',
+                  description: next
+                    ? 'Arahkan kursor (desktop) atau tekan & tahan tombol (HP) untuk melihat fungsi tombol.'
+                    : 'Anda dapat mengaktifkannya kembali kapan saja lewat ikon (?) ini atau di Profil Saya.',
+                });
+              }}
+              data-hint={
+                hintsEnabled
+                  ? 'Petunjuk aplikasi sedang AKTIF. Ketuk untuk mematikan balon petunjuk tombol.'
+                  : 'Petunjuk aplikasi sedang MATI. Ketuk untuk mengaktifkan balon petunjuk tombol.'
+              }
+              aria-label={hintsEnabled ? 'Matikan petunjuk aplikasi' : 'Aktifkan petunjuk aplikasi'}
+              aria-pressed={hintsEnabled}
+              className={`px-2.5 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                hintsEnabled
+                  ? 'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <HelpCircle className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline whitespace-nowrap">
+                {hintsEnabled ? 'Petunjuk: On' : 'Petunjuk: Off'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={toggleTheme}
-              title={theme === 'dark' ? 'Ubah ke Mode Siang' : 'Ubah ke Mode Malam'}
+              data-hint={
+                theme === 'dark'
+                  ? 'Ubah tampilan aplikasi kembali ke Mode Siang (terang).'
+                  : 'Ubah tampilan aplikasi ke Mode Malam (gelap) agar nyaman di mata.'
+              }
+              aria-label={theme === 'dark' ? 'Ubah ke Mode Siang' : 'Ubah ke Mode Malam'}
               className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -309,7 +494,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => setNotifOpen((v) => !v)}
-                title="Notifikasi aktivitas"
+                data-hint="Lihat pemberitahuan terbaru untuk tugas, pesan masuk, dan usulan perubahan."
+                aria-label="Notifikasi aktivitas"
                 className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               >
                 <Bell className="w-4 h-4" />
@@ -325,13 +511,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold">Notifikasi</span>
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={requestBrowserNotificationPermission}
-                        className="text-xs text-sky-600 dark:text-sky-400 hover:underline whitespace-nowrap"
-                      >
-                        Izin Browser
-                      </button>
                       {notifications.length > 0 && (
                         <button
                           type="button"
@@ -342,6 +521,55 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         </button>
                       )}
                     </div>
+                  </div>
+                  <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                    {pushStatus.isSubscribed ? (
+                      <>
+                        <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                          Notif latar belakang aktif
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={pushBusy}
+                            onClick={() => void sendTestPushNotification()}
+                            className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline disabled:opacity-50"
+                          >
+                            Kirim Tes
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              setActivePage('profil_saya');
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                          >
+                            Atur
+                          </button>
+                        </div>
+                      </>
+                    ) : pushStatus.isIOS && !pushStatus.isStandalone ? (
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                        Di iPhone: pasang ke Layar Utama dulu lewat tombol Bagikan untuk aktifkan notif.
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                          {pushStatus.permission === 'denied'
+                            ? 'Izin notif diblokir browser'
+                            : 'Terima notif walau app ditutup'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={pushBusy}
+                          onClick={() => void enablePushNotifications()}
+                          className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline whitespace-nowrap disabled:opacity-50"
+                        >
+                          {pushBusy ? 'Memproses...' : 'Aktifkan'}
+                        </button>
+                      </>
+                    )}
                   </div>
                   <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                     {notifications.length === 0 ? (
@@ -416,6 +644,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         ))}
       </div>
+
+      <AppHintOverlay enabled={hintsEnabled} />
+      <OfflineIndicator />
     </div>
   );
 }

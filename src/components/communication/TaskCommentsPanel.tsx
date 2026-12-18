@@ -3,6 +3,7 @@ import { Edit3, Paperclip, Send, Trash2 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
 import { apiFetch, toFriendlyIndonesianError } from '../../services/firebaseClient';
 import { deleteStoragePhoto, uploadValidatedPhoto, validateImageFile } from '../../services/storageService';
+import { sanitizeSafeHref } from '../../utils/mapsLinks';
 import { formatCountdownMmSs, formatWitaReadable, getRemainingEditSeconds } from '../../utils/wita';
 import type { KomentarTugas, ModulKomentar } from '../../types/malahotspot';
 
@@ -227,10 +228,10 @@ export function TaskCommentsPanel({
                   <p className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap">{c.isi}</p>
                 )}
 
-                {c.foto && (
-                  <a href={c.foto} target="_blank" rel="noopener noreferrer" className="inline-block pt-1">
+                {sanitizeSafeHref(c.foto) && (
+                  <a href={sanitizeSafeHref(c.foto)} target="_blank" rel="noopener noreferrer" className="inline-block pt-1">
                     <img
-                      src={c.foto}
+                      src={sanitizeSafeHref(c.foto)}
                       alt="Lampiran komentar"
                       referrerPolicy="no-referrer"
                       className="max-h-36 rounded-lg border border-slate-200 dark:border-slate-700 object-cover"

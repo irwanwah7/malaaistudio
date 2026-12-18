@@ -1,13 +1,21 @@
 import {
   boolean,
+  customType,
   doublePrecision,
   index,
+  integer,
   jsonb,
   pgTable,
   text,
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
 
 export interface MaterialDipakaiRow {
   barang_id: string;
@@ -20,6 +28,7 @@ export const users = pgTable('users', {
   id: text('id').primaryKey(), // Firebase Auth UID
   nama: text('nama').notNull(),
   email: text('email').notNull(),
+  pending_email: text('pending_email'),
   telepon: text('telepon'),
   role: text('role').notNull(), // 'admin' | 'teknisi'
   aktif: boolean('aktif').notNull().default(true),
@@ -36,6 +45,9 @@ export const pelanggan = pgTable('pelanggan', {
   vlan: text('vlan'),
   teknisi_id: text('teknisi_id'),
   teknisi_nama: text('teknisi_nama'),
+  odp_id: text('odp_id'),
+  odp_nama: text('odp_nama'),
+  port_odp: integer('port_odp'),
   link_maps: text('link_maps'),
   keterangan_lokasi: text('keterangan_lokasi'),
   foto_rumah: text('foto_rumah'),
@@ -46,6 +58,25 @@ export const pelanggan = pgTable('pelanggan', {
   created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updated_at: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const odp_tiang = pgTable(
+  'odp_tiang',
+  {
+    id: text('id').primaryKey(),
+    kode_odp: text('kode_odp').notNull(),
+    nama_odp: text('nama_odp').notNull(),
+    kapasitas_port: integer('kapasitas_port').notNull().default(8),
+    link_maps: text('link_maps'),
+    lokasi: text('lokasi'),
+    keterangan: text('keterangan'),
+    diarsipkan: boolean('diarsipkan').notNull().default(false),
+    diarsipkan_oleh: text('diarsipkan_oleh'),
+    diarsipkan_pada: timestamp('diarsipkan_pada', { withTimezone: true }),
+    created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_odp_kode').on(table.kode_odp)]
+);
 
 export const layanan_gangguan = pgTable(
   'layanan_gangguan',
@@ -104,6 +135,8 @@ export const inventaris_perangkat = pgTable(
     lokasi_pemegang: text('lokasi_pemegang'),
     foto: text('foto'),
     foto_path: text('foto_path'),
+    tanggal_beli: text('tanggal_beli'),
+    garansi_sampai: text('garansi_sampai'),
     keterangan: text('keterangan'),
     diarsipkan: boolean('diarsipkan').notNull().default(false),
     diarsipkan_oleh: text('diarsipkan_oleh'),
@@ -367,3 +400,65 @@ export const pengaturan_rahasia = pgTable('pengaturan_rahasia', {
   updated_at: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   updated_by: text('updated_by'),
 });
+
+export const laporan_developer = pgTable(
+  'laporan_developer',
+  {
+    id: text('id').primaryKey(),
+    kategori: text('kategori').notNull(), // 'Bug / Error' | 'Saran Fitur' | 'Kendala Akun' | 'Lainnya'
+    subjek: text('subjek').notNull(),
+    pesan: text('pesan').notNull(),
+    halaman_terkait: text('halaman_terkait'),
+    lampiran_url: text('lampiran_url'),
+    lampiran_path: text('lampiran_path'),
+    pengirim_id: text('pengirim_id').notNull(),
+    pengirim_nama: text('pengirim_nama').notNull(),
+    pengirim_email: text('pengirim_email').notNull(),
+    pengirim_role: text('pengirim_role').notNull(),
+    status: text('status').notNull().default('Baru'), // 'Baru' | 'Diproses' | 'Selesai'
+    catatan_developer: text('catatan_developer'),
+    email_terkirim: boolean('email_terkirim').notNull().default(false),
+    created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_laporan_developer_pengirim').on(table.pengirim_id),
+    index('idx_laporan_developer_created').on(table.created_at),
+  ]
+);
+
+export const media_files = pgTable(
+  'media_files',
+  {
+    id: text('id').primaryKey(),
+    folder: text('folder').notNull(),
+    record_id: text('record_id').notNull(),
+    mime_type: text('mime_type').notNull(),
+    size_bytes: integer('size_bytes').notNull(),
+    access_token: text('access_token').notNull(),
+    drive_file_id: text('drive_file_id'),
+    data: bytea('data').notNull(),
+    uploaded_by: text('uploaded_by').notNull(),
+    created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_media_files_folder_record').on(table.folder, table.record_id)]
+);
+
+export const push_subscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: text('id').primaryKey(),
+    user_id: text('user_id').notNull(),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    user_agent: text('user_agent'),
+    created_at: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_push_subscriptions_endpoint').on(table.endpoint),
+    index('idx_push_subscriptions_user_id').on(table.user_id),
+  ]
+);
+

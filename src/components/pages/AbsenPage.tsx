@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   Archive,
   ArchiveRestore,
@@ -100,6 +99,7 @@ export function QrAbsenPage() {
       if (!resp.ok || !data.token || !data.jti) {
         throw new Error(data.error || 'Gagal membuat token QR.');
       }
+      const { default: QRCode } = await import('qrcode');
       const dataUrl = await QRCode.toDataURL(data.token, {
         width: 280,
         margin: 2,

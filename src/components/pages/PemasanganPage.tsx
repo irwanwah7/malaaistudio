@@ -7,7 +7,13 @@ import { getTodayWita } from '../../utils/wita';
 import { TaskCommentsPanel } from '../communication/TaskCommentsPanel';
 import { TaskMaterialDeviceEditor } from './TaskMaterialDeviceEditor';
 import { ModalShell, PaginationBar, SearchInput, StatusText } from '../ui/DataTableControls';
-import type { MaterialDipakai, Pemasangan, StatusPemasangan } from '../../types/malahotspot';
+import { QuickPelangganSelect } from '../ui/QuickPelangganSelect';
+import {
+  clearOfflineDraft,
+  formatDraftTimeWita,
+  useOfflineDraftAutoSave,
+} from '../../hooks/useOfflineDraft';
+import type { InventarisPerangkat, MaterialDipakai, Pelanggan, Pemasangan, StatusPemasangan } from '../../types/malahotspot';
 
 export function PemasanganPage() {
   const {
@@ -43,7 +49,47 @@ export function PemasanganPage() {
   const [material, setMaterial] = useState<MaterialDipakai[]>([]);
   const [perangkatIds, setPerangkatIds] = useState<string[]>([]);
   const [perangkatNames, setPerangkatNames] = useState<string[]>([]);
+  const [snPerangkatBaru, setSnPerangkatBaru] = useState('');
+  const [oldDeviceUpdates, setOldDeviceUpdates] = useState<Record<string, 'Baik' | 'Rusak'>>({});
   const [saving, setSaving] = useState(false);
+
+  const draftKey = profile ? `${profile.id}_pemasangan_${editing?.id || 'new'}` : '';
+  const draftSnapshot = useMemo(
+    () => ({
+      pelangganId,
+      tanggal,
+      status,
+      ditugaskanId,
+      pendampingId,
+      catatan,
+      material,
+      perangkatIds,
+      perangkatNames,
+      snPerangkatBaru,
+      oldDeviceUpdates,
+    }),
+    [
+      catatan,
+      ditugaskanId,
+      material,
+      oldDeviceUpdates,
+      pelangganId,
+      pendampingId,
+      perangkatIds,
+      perangkatNames,
+      snPerangkatBaru,
+      status,
+      tanggal,
+    ]
+  );
+  const { pendingDraft, dismissPendingDraft, markRestored } = useOfflineDraftAutoSave({
+    draftKey,
+    enabled: modalOpen && Boolean(profile),
+    data: draftSnapshot,
+    hasContent: Boolean(
+      catatan.trim() || material.length > 0 || perangkatIds.length > 0 || snPerangkatBaru.trim()
+    ),
+  });
 
   const activePelanggan = useMemo(() => pelanggan.filter((p) => !p.diarsipkan), [pelanggan]);
   const inactivePelangganIds = useMemo(
@@ -51,6 +97,16 @@ export function PemasanganPage() {
     [pelanggan]
   );
   const activeUsers = useMemo(() => usersPublic.filter((u) => u.aktif), [usersPublic]);
+  const pelangganById = useMemo(() => {
+    const map = new Map<string, Pelanggan>();
+    for (const c of pelanggan) map.set(c.id, c);
+    return map;
+  }, [pelanggan]);
+  const perangkatById = useMemo(() => {
+    const map = new Map<string, InventarisPerangkat>();
+    for (const d of perangkat) map.set(d.id, d);
+    return map;
+  }, [perangkat]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -67,13 +123,35 @@ export function PemasanganPage() {
         return false;
       }
       if (!q) return true;
+      const cust = pelangganById.get(p.pelanggan_id);
+      const attachedDevices = p.perangkat_ids
+        .map((id) => perangkatById.get(id))
+        .filter((d): d is InventarisPerangkat => Boolean(d));
       return (
         p.pelanggan_nama.toLowerCase().includes(q) ||
+        (cust?.sn_perangkat || '').toLowerCase().includes(q) ||
+        attachedDevices.some(
+          (d) =>
+            d.nama.toLowerCase().includes(q) ||
+            (d.sn_serial || '').toLowerCase().includes(q) ||
+            (d.tipe || '').toLowerCase().includes(q)
+        ) ||
+        p.perangkat_names.some((n) => n.toLowerCase().includes(q)) ||
         (p.catatan || '').toLowerCase().includes(q) ||
-        (p.ditugaskan_ke_nama || '').toLowerCase().includes(q)
+        (p.ditugaskan_ke_nama || '').toLowerCase().includes(q) ||
+        (p.teknisi_pendamping_nama || '').toLowerCase().includes(q)
       );
     });
-  }, [pemasangan, search, showArchived, statusFilter, tanggalFilter, teknisiFilter]);
+  }, [
+    pelangganById,
+    pemasangan,
+    perangkatById,
+    search,
+    showArchived,
+    statusFilter,
+    tanggalFilter,
+    teknisiFilter,
+  ]);
 
   if (!profile) return null;
   const isAdmin = profile.role === 'admin';
@@ -100,6 +178,8 @@ export function PemasanganPage() {
     setMaterial([]);
     setPerangkatIds([]);
     setPerangkatNames([]);
+    setSnPerangkatBaru('');
+    setOldDeviceUpdates({});
     setModalOpen(true);
   };
 
@@ -114,6 +194,8 @@ export function PemasanganPage() {
     setMaterial(p.material || []);
     setPerangkatIds(p.perangkat_ids || []);
     setPerangkatNames(p.perangkat_names || []);
+    setSnPerangkatBaru('');
+    setOldDeviceUpdates({});
     setModalOpen(true);
   };
 
@@ -147,10 +229,16 @@ export function PemasanganPage() {
           material,
           perangkat_ids: perangkatIds,
           perangkat_names: perangkatNames,
+          sn_perangkat_baru: snPerangkatBaru.trim() || null,
+          old_device_updates: Object.entries(oldDeviceUpdates).map(([id, kondisi]) => ({
+            id,
+            kondisi,
+          })),
         },
         profile,
         settings
       );
+      if (draftKey) clearOfflineDraft(draftKey);
       await refreshData(true);
       setModalOpen(false);
       pushToast({ type: 'success', title: 'Data pemasangan berhasil disimpan.' });
@@ -185,7 +273,7 @@ export function PemasanganPage() {
               setSearch(v);
               setPage(1);
             }}
-            placeholder="Cari pelanggan, catatan, atau teknisi..."
+            placeholder="Cari pelanggan, SN perangkat, catatan, atau teknisi..."
           />
           <select
             value={statusFilter}
@@ -259,13 +347,26 @@ export function PemasanganPage() {
                   </td>
                 </tr>
               ) : (
-                paginated.map((p) => (
+                paginated.map((p) => {
+                  const cust = pelangganById.get(p.pelanggan_id);
+                  const deviceSns = p.perangkat_ids
+                    .map((id) => perangkatById.get(id)?.sn_serial)
+                    .filter((sn): sn is string => Boolean(sn));
+                  const displaySn = deviceSns[0] || cust?.sn_perangkat || '';
+                  return (
                   <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-3 font-mono text-xs">{p.tanggal}</td>
                     <td className="px-4 py-3 font-medium">
-                      {p.pelanggan_nama}
-                      {inactivePelangganIds.has(p.pelanggan_id) && (
-                        <span className="ml-1.5 text-xs text-rose-600">(Nonaktif)</span>
+                      <div>
+                        {p.pelanggan_nama}
+                        {inactivePelangganIds.has(p.pelanggan_id) && (
+                          <span className="ml-1.5 text-xs text-rose-600">(Nonaktif)</span>
+                        )}
+                      </div>
+                      {displaySn && (
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          SN: {displaySn}
+                        </div>
                       )}
                     </td>
                     <td className="px-4 py-3 text-xs">
@@ -321,7 +422,8 @@ export function PemasanganPage() {
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -337,25 +439,64 @@ export function PemasanganPage() {
         onClose={() => setModalOpen(false)}
       >
         <form onSubmit={handleSave} className="space-y-4">
+          {pendingDraft && (
+            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-amber-900 dark:text-amber-200">
+                Draf lokal tersimpan ({formatDraftTimeWita(pendingDraft.savedAt)}). Muat ulang isian sebelumnya?
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = pendingDraft.data;
+                    if (!editing && d.pelangganId) setPelangganId(d.pelangganId);
+                    if (d.tanggal) setTanggal(d.tanggal);
+                    if (editing || isAdmin) {
+                      setStatus(d.status || 'Menunggu');
+                    }
+                    if (isAdmin) {
+                      if (d.ditugaskanId !== undefined) setDitugaskanId(d.ditugaskanId);
+                      if (d.pendampingId !== undefined) setPendampingId(d.pendampingId);
+                    }
+                    setCatatan(d.catatan || '');
+                    if (!editing?.material_tercatat && Array.isArray(d.material)) {
+                      setMaterial(d.material);
+                    }
+                    if (Array.isArray(d.perangkatIds)) setPerangkatIds(d.perangkatIds);
+                    if (Array.isArray(d.perangkatNames)) setPerangkatNames(d.perangkatNames);
+                    setSnPerangkatBaru(d.snPerangkatBaru || '');
+                    setOldDeviceUpdates(d.oldDeviceUpdates || {});
+                    markRestored();
+                  }}
+                  className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-medium"
+                >
+                  Muat Draf
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissPendingDraft}
+                  className="px-2.5 py-1 rounded border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200"
+                >
+                  Buang
+                </button>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium mb-1">Pelanggan *</label>
-              <select
-                required
-                disabled={Boolean(editing && !isAdmin)}
+            <div className="sm:col-span-2">
+              <QuickPelangganSelect
                 value={pelangganId}
-                onChange={(e) => setPelangganId(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
-              >
-                {editing && inactivePelangganIds.has(editing.pelanggan_id) && (
-                  <option value={editing.pelanggan_id}>{editing.pelanggan_nama} (Nonaktif)</option>
-                )}
-                {activePelanggan.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.nama}
-                  </option>
-                ))}
-              </select>
+                onChange={(nextId) => {
+                  setPelangganId(nextId);
+                  setOldDeviceUpdates({});
+                }}
+                disabled={Boolean(editing && !isAdmin)}
+                inactiveFallback={
+                  editing && !activePelanggan.some((p) => p.id === editing.pelanggan_id)
+                    ? { id: editing.pelanggan_id, nama: editing.pelanggan_nama }
+                    : null
+                }
+              />
             </div>
             <div>
               <label className="block text-xs font-medium mb-1">Tanggal (WITA) *</label>
@@ -434,6 +575,7 @@ export function PemasanganPage() {
           <TaskMaterialDeviceEditor
             mode="pemasangan"
             pelangganNama={selectedCust?.nama || editing?.pelanggan_nama || ''}
+            pelangganSn={selectedCust?.sn_perangkat || null}
             nonPerangkatList={nonPerangkat}
             perangkatList={perangkat}
             material={material}
@@ -444,6 +586,11 @@ export function PemasanganPage() {
               setPerangkatIds(ids);
               setPerangkatNames(names);
             }}
+            statusSelesai={(editing || isAdmin ? status : 'Menunggu') === 'Selesai'}
+            snPerangkatBaru={snPerangkatBaru}
+            onChangeSnPerangkatBaru={setSnPerangkatBaru}
+            oldDeviceUpdates={oldDeviceUpdates}
+            onChangeOldDeviceUpdates={setOldDeviceUpdates}
           />
 
           <div className="flex justify-end gap-2 pt-2">

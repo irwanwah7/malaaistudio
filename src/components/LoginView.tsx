@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { Lock, Mail, Router, ShieldCheck, AlertCircle, LogOut } from 'lucide-react';
+import { Lock, User, Router, ShieldCheck, AlertCircle, LogOut } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { toFriendlyIndonesianError } from '../services/firebaseClient';
 
 export function LoginView() {
   const {
-    loginWithEmail,
+    loginWithIdentifier,
     authError,
     clearAuthError,
     needsBootstrapAdmin,
@@ -15,7 +15,7 @@ export function LoginView() {
     settings,
   } = useApp();
 
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [adminNama, setAdminNama] = useState('Administrator Malahotspot');
   const [submitting, setSubmitting] = useState(false);
@@ -25,13 +25,13 @@ export function LoginView() {
     e.preventDefault();
     setLocalError(null);
     clearAuthError();
-    if (!email.trim() || !password) {
-      setLocalError('Masukkan email dan kata sandi Anda.');
+    if (!identifier.trim() || !password) {
+      setLocalError('Masukkan nama atau email dan kata sandi Anda.');
       return;
     }
     setSubmitting(true);
     try {
-      await loginWithEmail(email, password);
+      await loginWithIdentifier(identifier, password);
     } catch (err) {
       setLocalError(toFriendlyIndonesianError(err));
     } finally {
@@ -134,17 +134,17 @@ export function LoginView() {
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Email Akun
+                Nama atau Email Akun
               </label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
-                  type="email"
+                  type="text"
                   required
-                  autoComplete="email"
-                  placeholder="nama@domain.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="username"
+                  placeholder="Nama lengkap atau email@domain.com"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
                   className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
               </div>

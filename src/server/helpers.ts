@@ -1,11 +1,15 @@
 import crypto from 'node:crypto';
-import { eq, and, asc } from 'drizzle-orm';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import { eq, and, asc, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   absen_hadir,
   inventaris_non_perangkat,
   inventaris_perangkat,
   mutasi_inventaris,
+  odp_tiang,
+  pelanggan,
   pemasangan,
   pengaturan,
   pengaturan_rahasia,
@@ -17,12 +21,52 @@ import {
 } from '../db/schema.ts';
 import type { StaffProfileRow } from '../middleware/auth.ts';
 
+export interface ActorRef {
+  id: string;
+  nama: string;
+}
+
 export class DomainError extends Error {
   statusCode: number;
   constructor(statusCode: number, message: string) {
     super(message);
     this.name = 'DomainError';
     this.statusCode = statusCode;
+  }
+}
+
+export class ValidationError extends DomainError {
+  constructor(message: string) {
+    super(400, message);
+    this.name = 'ValidationError';
+  }
+}
+
+export class ForbiddenError extends DomainError {
+  constructor(message: string) {
+    super(403, message);
+    this.name = 'ForbiddenError';
+  }
+}
+
+export class NotFoundError extends DomainError {
+  constructor(message: string) {
+    super(404, message);
+    this.name = 'NotFoundError';
+  }
+}
+
+export class ConflictError extends DomainError {
+  constructor(message: string) {
+    super(409, message);
+    this.name = 'ConflictError';
+  }
+}
+
+export class TooManyRequestsError extends DomainError {
+  constructor(message: string) {
+    super(429, message);
+    this.name = 'TooManyRequestsError';
   }
 }
 
@@ -128,9 +172,121 @@ export interface ParsedAppSettings {
   sheets_last_sync: {
     status: 'success' | 'skipped' | 'error';
     at: string;
+    lastRunAtMs?: number;
+    mode?: 'auto' | 'manual';
     message?: string;
     totalRows?: number;
   } | null;
+  riwayat_auto_cleanup_enabled: boolean;
+  riwayat_retention_days: number;
+  riwayat_cleanup_interval_hours: number;
+  riwayat_last_cleanup: {
+    status: 'success' | 'error';
+    at: string;
+    lastRunAtMs?: number;
+    deletedCount: number;
+    retentionDays: number;
+    mode?: 'auto' | 'manual';
+    message?: string;
+  } | null;
+}
+
+function isPrivateIp(ip: string): boolean {
+  const cleanIp = ip.trim().toLowerCase();
+  if (cleanIp.startsWith('::ffff:')) {
+    const mappedV4 = cleanIp.slice(7);
+    if (net.isIPv4(mappedV4)) {
+      return isPrivateIp(mappedV4);
+    }
+  }
+  if (net.isIPv4(cleanIp)) {
+    const parts = cleanIp.split('.').map(Number);
+    if (parts[0] === 10) return true;
+    if (parts[0] === 127) return true;
+    if (parts[0] === 0) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    if (parts[0] >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(cleanIp)) {
+    return (
+      cleanIp === '::' ||
+      cleanIp === '::1' ||
+      cleanIp.startsWith('fc') ||
+      cleanIp.startsWith('fd') ||
+      cleanIp.startsWith('fe80')
+    );
+  }
+  return true;
+}
+
+export async function validateExternalHttpsUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new DomainError(400, 'Format URL webhook tidak valid.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new DomainError(400, 'URL webhook wajib menggunakan protokol HTTPS.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new DomainError(400, 'URL webhook tidak boleh menyertakan kredensial.');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    throw new DomainError(400, 'Host tujuan webhook tidak diizinkan.');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) {
+      throw new DomainError(400, 'Alamat IP tujuan webhook tidak diizinkan.');
+    }
+  } else {
+    try {
+      const resolved = await dns.lookup(host, { all: true });
+      if (resolved.length === 0) {
+        throw new DomainError(400, 'Host webhook tidak dapat diresolusi.');
+      }
+      for (const addr of resolved) {
+        if (isPrivateIp(addr.address)) {
+          throw new DomainError(400, 'Host webhook mengarah ke jaringan privat.');
+        }
+      }
+    } catch (err) {
+      if (err instanceof DomainError) throw err;
+      throw new DomainError(400, 'Gagal memverifikasi domain webhook.');
+    }
+  }
+  return parsed;
+}
+
+export function validateSafeMediaOrHttpsUrl(raw: unknown, fieldLabel = 'URL lampiran'): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/api/media/')) {
+    return trimmed.slice(0, 512);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new DomainError(400, `${fieldLabel} tidak valid.`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new DomainError(400, `${fieldLabel} wajib diawali https:// atau berasal dari unggahan aplikasi.`);
+  }
+  return trimmed.slice(0, 1024);
 }
 
 export async function getAppSettingsFromDb(executor: DbExecutor = db): Promise<ParsedAppSettings> {
@@ -145,8 +301,19 @@ export async function getAppSettingsFromDb(executor: DbExecutor = db): Promise<P
       sheetsSync = null;
     }
   }
+  let riwayatCleanup: ParsedAppSettings['riwayat_last_cleanup'] = null;
+  const rawRiwayatCleanup = map.get('riwayat_cleanup_status');
+  if (rawRiwayatCleanup) {
+    try {
+      riwayatCleanup = JSON.parse(rawRiwayatCleanup);
+    } catch {
+      riwayatCleanup = null;
+    }
+  }
   const intervalQr = Number(map.get('interval_qr'));
   const intervalSheets = Number(map.get('interval_sinkron_sheets'));
+  const retentionDays = Number(map.get('riwayat_retention_days'));
+  const cleanupHours = Number(map.get('riwayat_cleanup_interval_hours'));
   return {
     interval_qr: Number.isFinite(intervalQr) && intervalQr >= 10 ? intervalQr : 30,
     jam_tutup_absen: map.get('jam_tutup_absen') || '23:59',
@@ -156,11 +323,21 @@ export async function getAppSettingsFromDb(executor: DbExecutor = db): Promise<P
     app_nama: map.get('app_nama') || 'Malahotspot',
     app_logo_url: map.get('app_logo_url') || '',
     sheets_last_sync: sheetsSync,
+    riwayat_auto_cleanup_enabled: map.get('riwayat_auto_cleanup_enabled') === 'true',
+    riwayat_retention_days:
+      Number.isFinite(retentionDays) && retentionDays >= 7
+        ? Math.min(3650, Math.round(retentionDays))
+        : 90,
+    riwayat_cleanup_interval_hours:
+      Number.isFinite(cleanupHours) && cleanupHours >= 1
+        ? Math.min(720, Math.round(cleanupHours))
+        : 24,
+    riwayat_last_cleanup: riwayatCleanup,
   };
 }
 
 export async function getSecretFromDb(
-  kunci: 'qr' | 'sheets',
+  kunci: 'qr' | 'sheets' | 'vapid',
   executor: DbExecutor = db
 ): Promise<Record<string, unknown>> {
   const rows = await executor
@@ -264,6 +441,19 @@ export function agregasiMaterial(items: MaterialDipakaiRow[]): MaterialDipakaiRo
 export type JenisMutasi = 'Pengadaan' | 'Pemakaian' | 'Penyesuaian';
 export type ArahPenyesuaian = 'Tambah' | 'Kurang';
 
+export interface LowStockAlertItem {
+  id: string;
+  nama_barang: string;
+  satuan: string;
+  stok: number;
+  stok_minimum: number;
+}
+
+export interface OldDeviceUpdateInput {
+  id: string;
+  kondisi: 'Baik' | 'Rusak';
+}
+
 export interface SimulasiMutasiRow {
   id: string;
   tanggal: string;
@@ -331,7 +521,8 @@ export async function buatMutasiInventarisTx(
     referensi_id?: string | null;
     keterangan?: string | null;
   },
-  actor: StaffProfileRow
+  actor: StaffProfileRow,
+  lowStockAlerts?: LowStockAlertItem[]
 ): Promise<string> {
   if (!input.barang_id) {
     throw new DomainError(400, 'Pilih barang non-perangkat terlebih dahulu.');
@@ -472,6 +663,23 @@ export async function buatMutasiInventarisTx(
     },
     catatan: input.keterangan?.trim() || `Mutasi ${input.jenis} ${barang.nama_barang}`,
   });
+
+  if (
+    lowStockAlerts &&
+    barang.stok_minimum !== null &&
+    barang.stok_minimum !== undefined &&
+    finalStok <= barang.stok_minimum &&
+    (input.jenis === 'Pemakaian' ||
+      (input.jenis === 'Penyesuaian' && input.arah_penyesuaian === 'Kurang'))
+  ) {
+    lowStockAlerts.push({
+      id: barang.id,
+      nama_barang: barang.nama_barang,
+      satuan: barang.satuan,
+      stok: finalStok,
+      stok_minimum: barang.stok_minimum,
+    });
+  }
 
   return newId;
 }
@@ -662,7 +870,8 @@ async function terapkanMutasiTugasTx(
     tanggal: string;
     pelangganNama: string;
     aggregatedMaterial: MaterialDipakaiRow[];
-    actor: StaffProfileRow;
+    actor: ActorRef;
+    lowStockAlerts?: LowStockAlertItem[];
   }
 ) {
   for (const item of params.aggregatedMaterial) {
@@ -762,7 +971,717 @@ async function terapkanMutasiTugasTx(
         updated_at: now,
       })
       .where(eq(inventaris_non_perangkat.id, item.barang_id));
+
+    if (
+      params.lowStockAlerts &&
+      barang.stok_minimum !== null &&
+      barang.stok_minimum !== undefined &&
+      finalStok <= barang.stok_minimum
+    ) {
+      params.lowStockAlerts.push({
+        id: barang.id,
+        nama_barang: barang.nama_barang,
+        satuan: barang.satuan,
+        stok: finalStok,
+        stok_minimum: barang.stok_minimum,
+      });
+    }
   }
+}
+
+async function applyOldDeviceReplacementsTx(
+  tx: DbExecutor,
+  params: {
+    updates?: OldDeviceUpdateInput[];
+    excludedIds: string[];
+    effectivePelangganNama: string;
+    actor: ActorRef;
+    reasonPrefix: string;
+    now: Date;
+  }
+): Promise<void> {
+  if (!Array.isArray(params.updates) || params.updates.length === 0) return;
+  const excludedSet = new Set(params.excludedIds);
+  const seen = new Set<string>();
+  const targetCustomerLower = params.effectivePelangganNama.trim().toLowerCase();
+
+  for (const upd of params.updates) {
+    if (!upd?.id || excludedSet.has(upd.id) || seen.has(upd.id)) continue;
+    if (upd.kondisi !== 'Baik' && upd.kondisi !== 'Rusak') {
+      throw new DomainError(400, 'Status perangkat lama harus "Baik" atau "Rusak".');
+    }
+    seen.add(upd.id);
+
+    const rows = await tx
+      .select()
+      .from(inventaris_perangkat)
+      .where(eq(inventaris_perangkat.id, upd.id))
+      .limit(1);
+    const dev = rows[0];
+    if (!dev) {
+      throw new DomainError(404, 'Perangkat lama yang akan diganti tidak ditemukan.');
+    }
+    if (dev.diarsipkan) {
+      throw new DomainError(400, `Perangkat "${dev.nama}" sudah diarsipkan.`);
+    }
+    if (
+      dev.kondisi !== 'Terpasang' ||
+      (dev.lokasi_pemegang || '').trim().toLowerCase() !== targetCustomerLower
+    ) {
+      throw new DomainError(
+        400,
+        `Perangkat "${dev.nama}" saat ini tidak berstatus Terpasang pada ${params.effectivePelangganNama}.`
+      );
+    }
+
+    await tx
+      .update(inventaris_perangkat)
+      .set({
+        kondisi: upd.kondisi,
+        lokasi_pemegang: null,
+        updated_at: params.now,
+      })
+      .where(eq(inventaris_perangkat.id, dev.id));
+
+    await catatRiwayatTx(tx, {
+      aktor_id: params.actor.id,
+      aktor_nama: params.actor.nama,
+      aksi: 'ubah',
+      modul: 'inventaris_perangkat',
+      record_id: dev.id,
+      nilai_lama: { kondisi: dev.kondisi, lokasi_pemegang: dev.lokasi_pemegang },
+      nilai_baru: { kondisi: upd.kondisi, lokasi_pemegang: null },
+      catatan: `${params.reasonPrefix}: perangkat lama "${dev.nama}" ditandai ${upd.kondisi}`,
+    });
+  }
+}
+
+const ROUTER_NAME_HINT_REGEX =
+  /router|ont|onu|modem|mikrotik|zte|huawei|tp-link|tplink|tenda|hg8|wifi|cpe/i;
+
+function pickPreferredRouterSn(
+  devices: (typeof inventaris_perangkat.$inferSelect)[],
+  prevPerangkatIds: string[]
+): string | null {
+  const withSn = devices.filter(
+    (d) => typeof d.sn_serial === 'string' && d.sn_serial.trim().length > 0
+  );
+  if (withSn.length === 0) return null;
+
+  const chooseFrom = (list: (typeof inventaris_perangkat.$inferSelect)[]): string | null => {
+    if (list.length === 0) return null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const d = list[i];
+      if (ROUTER_NAME_HINT_REGEX.test(`${d.nama} ${d.tipe || ''}`)) {
+        return d.sn_serial!.trim();
+      }
+    }
+    return list[list.length - 1].sn_serial!.trim();
+  };
+
+  const prevSet = new Set(prevPerangkatIds);
+  const newlyAdded = withSn.filter((d) => !prevSet.has(d.id));
+  if (newlyAdded.length > 0) {
+    return chooseFrom(newlyAdded);
+  }
+  return chooseFrom(withSn);
+}
+
+export async function syncPelangganSnTx(
+  tx: DbExecutor,
+  params: {
+    pelangganId: string;
+    nextSn: string;
+    actor: ActorRef;
+    reason: string;
+  }
+): Promise<void> {
+  const cleanSn = params.nextSn.trim().slice(0, 120);
+  if (!cleanSn || !params.pelangganId) return;
+
+  const custRows = await tx
+    .select()
+    .from(pelanggan)
+    .where(eq(pelanggan.id, params.pelangganId))
+    .limit(1);
+  const cust = custRows[0];
+  if (!cust || cust.diarsipkan) return;
+  if ((cust.sn_perangkat || '').trim() === cleanSn) return;
+
+  await tx
+    .update(pelanggan)
+    .set({
+      sn_perangkat: cleanSn,
+      updated_at: new Date(),
+    })
+    .where(eq(pelanggan.id, cust.id));
+
+  await catatRiwayatTx(tx, {
+    aktor_id: params.actor.id,
+    aktor_nama: params.actor.nama,
+    aksi: 'ubah',
+    modul: 'pelanggan',
+    record_id: cust.id,
+    nilai_lama: { sn_perangkat: cust.sn_perangkat ?? null },
+    nilai_baru: { sn_perangkat: cleanSn },
+    catatan: params.reason,
+  });
+}
+
+export async function syncPelangganSnFromPerangkatTx(
+  tx: DbExecutor,
+  device: Pick<
+    typeof inventaris_perangkat.$inferSelect,
+    'id' | 'nama' | 'kondisi' | 'lokasi_pemegang' | 'sn_serial' | 'diarsipkan'
+  >,
+  actor: ActorRef
+): Promise<void> {
+  if (device.diarsipkan || device.kondisi !== 'Terpasang') return;
+  const cleanSn = typeof device.sn_serial === 'string' ? device.sn_serial.trim() : '';
+  const cleanHolder =
+    typeof device.lokasi_pemegang === 'string' ? device.lokasi_pemegang.trim().toLowerCase() : '';
+  if (!cleanSn || !cleanHolder) return;
+
+  const activeCusts = await tx
+    .select({
+      id: pelanggan.id,
+      nama: pelanggan.nama,
+    })
+    .from(pelanggan)
+    .where(eq(pelanggan.diarsipkan, false));
+
+  const matches = activeCusts.filter((c) => c.nama.trim().toLowerCase() === cleanHolder);
+  if (matches.length !== 1) return;
+
+  await syncPelangganSnTx(tx, {
+    pelangganId: matches[0].id,
+    nextSn: cleanSn,
+    actor,
+    reason: `Sinkron otomatis SN perangkat dari perubahan aset "${device.nama}"`,
+  });
+}
+
+export interface InstalledDeviceCustomerInfo {
+  id: string;
+  nama: string;
+  nowa: string;
+  sn_perangkat?: string | null;
+  koneksi?: string | null;
+  vlan?: string | null;
+  teknisi_nama?: string | null;
+  link_maps?: string | null;
+  keterangan_lokasi?: string | null;
+}
+
+const AUTO_DEVICE_NOTE_PREFIXES = [
+  'Terpasang di:',
+  'Alamat/Lokasi:',
+  'Koneksi:',
+  'Teknisi PJ:',
+  'Maps:',
+];
+
+export function extractCustomDeviceNote(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const kept: string[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (AUTO_DEVICE_NOTE_PREFIXES.some((prefix) => line.startsWith(prefix))) {
+      continue;
+    }
+    if (line.startsWith('Catatan:')) {
+      const rest = line.slice('Catatan:'.length).trim();
+      if (rest) kept.push(rest);
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join('\n').trim();
+}
+
+export function buildInstalledDeviceNotes(
+  customer: InstalledDeviceCustomerInfo,
+  extraNotes?: string | null
+): string {
+  const lines: string[] = [];
+  const cleanNama = customer.nama.trim();
+  const cleanWa = (customer.nowa || '').trim();
+  lines.push(`Terpasang di: ${cleanNama}${cleanWa ? ` (WA: ${cleanWa})` : ''}`);
+
+  const cleanLoc = (customer.keterangan_lokasi || '').trim();
+  if (cleanLoc) {
+    lines.push(`Alamat/Lokasi: ${cleanLoc}`);
+  }
+
+  const netParts = [
+    (customer.koneksi || '').trim(),
+    customer.vlan && customer.vlan.trim() ? `VLAN ${customer.vlan.trim()}` : '',
+  ].filter(Boolean);
+  if (netParts.length > 0) {
+    lines.push(`Koneksi: ${netParts.join(' · ')}`);
+  }
+
+  const cleanTek = (customer.teknisi_nama || '').trim();
+  if (cleanTek) {
+    lines.push(`Teknisi PJ: ${cleanTek}`);
+  }
+
+  const cleanMaps = (customer.link_maps || '').trim();
+  if (cleanMaps) {
+    lines.push(`Maps: ${cleanMaps}`);
+  }
+
+  const customNote = extractCustomDeviceNote(extraNotes);
+  if (customNote) {
+    lines.push(`Catatan: ${customNote}`);
+  }
+
+  return lines.join('\n');
+}
+
+export interface SyncPerangkatFromPelangganInput {
+  customer: InstalledDeviceCustomerInfo;
+  oldCustomerName?: string | null;
+  routerId?: string | null;
+  routerNama?: string | null;
+  routerTipe?: string | null;
+  routerKeterangan?: string | null;
+  routerFoto?: string | null;
+  routerFotoPath?: string | null;
+  actor: ActorRef;
+  reason: string;
+}
+
+export async function syncPerangkatFromPelangganTx(
+  tx: DbExecutor,
+  params: SyncPerangkatFromPelangganInput
+): Promise<{
+  device: typeof inventaris_perangkat.$inferSelect | null;
+  resolvedSn: string | null;
+}> {
+  const now = new Date();
+  const cleanCustomerName = params.customer.nama.trim();
+  const cleanOldName = (params.oldCustomerName || '').trim();
+  const cleanSn =
+    typeof params.customer.sn_perangkat === 'string'
+      ? params.customer.sn_perangkat.trim().slice(0, 120)
+      : '';
+  const snNorm = cleanSn ? cleanSn.toLowerCase() : null;
+  const cleanRouterId = typeof params.routerId === 'string' ? params.routerId.trim() : '';
+  const cleanRouterNama = typeof params.routerNama === 'string' ? params.routerNama.trim() : '';
+  const cleanRouterTipe = typeof params.routerTipe === 'string' ? params.routerTipe.trim() : '';
+  const customNoteInput = extractCustomDeviceNote(params.routerKeterangan);
+
+  const allowedHoldersLower = new Set<string>([cleanCustomerName.toLowerCase()]);
+  if (cleanOldName) allowedHoldersLower.add(cleanOldName.toLowerCase());
+
+  const isOwnedByCustomer = (holder?: string | null): boolean => {
+    const h = (holder || '').trim().toLowerCase();
+    return Boolean(h && allowedHoldersLower.has(h));
+  };
+
+  let primaryDevice: typeof inventaris_perangkat.$inferSelect | null = null;
+  let resolvedSn: string | null = cleanSn || null;
+
+  const refreshOtherAttachedDevices = async (excludeDeviceId?: string) => {
+    const installedRows = await tx
+      .select()
+      .from(inventaris_perangkat)
+      .where(
+        and(
+          eq(inventaris_perangkat.diarsipkan, false),
+          eq(inventaris_perangkat.kondisi, 'Terpasang')
+        )
+      );
+
+    for (const dev of installedRows) {
+      if (excludeDeviceId && dev.id === excludeDeviceId) continue;
+      if (!isOwnedByCustomer(dev.lokasi_pemegang)) continue;
+
+      const nextNotes = buildInstalledDeviceNotes(
+        params.customer,
+        extractCustomDeviceNote(dev.keterangan)
+      );
+      if (
+        (dev.lokasi_pemegang || '').trim() !== cleanCustomerName ||
+        (dev.keterangan || '').trim() !== nextNotes.trim()
+      ) {
+        const [updated] = await tx
+          .update(inventaris_perangkat)
+          .set({
+            lokasi_pemegang: cleanCustomerName,
+            keterangan: nextNotes,
+            updated_at: now,
+          })
+          .where(eq(inventaris_perangkat.id, dev.id))
+          .returning();
+        if (!primaryDevice && updated) {
+          primaryDevice = updated;
+        }
+      } else if (!primaryDevice) {
+        primaryDevice = dev;
+      }
+    }
+  };
+
+  if (cleanRouterId) {
+    const rows = await tx
+      .select()
+      .from(inventaris_perangkat)
+      .where(eq(inventaris_perangkat.id, cleanRouterId))
+      .limit(1);
+    const dev = rows[0];
+    if (!dev) {
+      throw new DomainError(404, 'Router/perangkat yang dipilih tidak ditemukan di inventaris.');
+    }
+    if (dev.diarsipkan || dev.kondisi === 'Nonaktif') {
+      throw new DomainError(
+        400,
+        `Perangkat "${dev.nama}" berstatus Nonaktif/diarsipkan dan tidak bisa dipasang.`
+      );
+    }
+    if (dev.kondisi === 'Rusak') {
+      throw new DomainError(
+        400,
+        `Perangkat "${dev.nama}" berstatus Rusak dan tidak bisa dipasang.`
+      );
+    }
+    if (dev.kondisi === 'Terpasang' && dev.lokasi_pemegang && !isOwnedByCustomer(dev.lokasi_pemegang)) {
+      throw new DomainError(
+        409,
+        `Perangkat "${dev.nama}" sudah terpasang pada pelanggan lain (${dev.lokasi_pemegang}).`
+      );
+    }
+
+    const nextSn = cleanSn || (dev.sn_serial ? dev.sn_serial.trim() : '') || null;
+    const nextSnNorm = nextSn ? nextSn.toLowerCase() : null;
+    if (nextSnNorm) {
+      const dup = await tx
+        .select({ id: inventaris_perangkat.id, nama: inventaris_perangkat.nama })
+        .from(inventaris_perangkat)
+        .where(
+          and(
+            eq(inventaris_perangkat.sn_normalized, nextSnNorm),
+            ne(inventaris_perangkat.id, dev.id)
+          )
+        )
+        .limit(1);
+      if (dup.length > 0) {
+        throw new DomainError(
+          409,
+          `Serial Number "${nextSn}" sudah terdaftar pada perangkat lain (${dup[0].nama}).`
+        );
+      }
+    }
+
+    const nextNama = cleanRouterNama || dev.nama;
+    const nextTipe = cleanRouterTipe || dev.tipe || null;
+    const mergedCustomNote = customNoteInput || extractCustomDeviceNote(dev.keterangan);
+    const nextKet = buildInstalledDeviceNotes(params.customer, mergedCustomNote);
+
+    const [updated] = await tx
+      .update(inventaris_perangkat)
+      .set({
+        nama: nextNama,
+        tipe: nextTipe,
+        sn_serial: nextSn,
+        sn_normalized: nextSnNorm,
+        kondisi: 'Terpasang',
+        lokasi_pemegang: cleanCustomerName,
+        foto: params.routerFoto !== undefined ? params.routerFoto : dev.foto,
+        foto_path: params.routerFotoPath !== undefined ? params.routerFotoPath : dev.foto_path,
+        keterangan: nextKet,
+        updated_at: now,
+      })
+      .where(eq(inventaris_perangkat.id, dev.id))
+      .returning();
+
+    await catatRiwayatTx(tx, {
+      aktor_id: params.actor.id,
+      aktor_nama: params.actor.nama,
+      aksi: 'ubah',
+      modul: 'inventaris_perangkat',
+      record_id: dev.id,
+      nilai_lama: {
+        nama: dev.nama,
+        kondisi: dev.kondisi,
+        lokasi_pemegang: dev.lokasi_pemegang,
+        sn_serial: dev.sn_serial,
+      },
+      nilai_baru: {
+        nama: nextNama,
+        kondisi: 'Terpasang',
+        lokasi_pemegang: cleanCustomerName,
+        sn_serial: nextSn,
+      },
+      catatan: params.reason,
+    });
+
+    primaryDevice = updated;
+    resolvedSn = nextSn;
+    await refreshOtherAttachedDevices(dev.id);
+    return { device: primaryDevice, resolvedSn };
+  }
+
+  if (snNorm || cleanRouterNama) {
+    if (snNorm) {
+      const existingRows = await tx
+        .select()
+        .from(inventaris_perangkat)
+        .where(eq(inventaris_perangkat.sn_normalized, snNorm))
+        .limit(1);
+      const existing = existingRows[0];
+
+      if (existing) {
+        if (existing.diarsipkan || existing.kondisi === 'Nonaktif') {
+          throw new DomainError(
+            400,
+            `Router dengan SN "${cleanSn}" berstatus Nonaktif/diarsipkan dan tidak bisa dipasang.`
+          );
+        }
+        if (existing.kondisi === 'Rusak') {
+          throw new DomainError(
+            400,
+            `Router dengan SN "${cleanSn}" berstatus Rusak dan tidak bisa dipasang.`
+          );
+        }
+        if (
+          existing.kondisi === 'Terpasang' &&
+          existing.lokasi_pemegang &&
+          !isOwnedByCustomer(existing.lokasi_pemegang)
+        ) {
+          throw new DomainError(
+            409,
+            `Router dengan SN "${cleanSn}" sudah terpasang pada pelanggan lain (${existing.lokasi_pemegang}).`
+          );
+        }
+
+        const nextNama = cleanRouterNama || existing.nama;
+        const nextTipe = cleanRouterTipe || existing.tipe || null;
+        const mergedCustomNote = customNoteInput || extractCustomDeviceNote(existing.keterangan);
+        const nextKet = buildInstalledDeviceNotes(params.customer, mergedCustomNote);
+
+        const [updated] = await tx
+          .update(inventaris_perangkat)
+          .set({
+            nama: nextNama,
+            tipe: nextTipe,
+            sn_serial: cleanSn,
+            sn_normalized: snNorm,
+            kondisi: 'Terpasang',
+            lokasi_pemegang: cleanCustomerName,
+            foto: params.routerFoto !== undefined ? params.routerFoto : existing.foto,
+            foto_path:
+              params.routerFotoPath !== undefined ? params.routerFotoPath : existing.foto_path,
+            keterangan: nextKet,
+            updated_at: now,
+          })
+          .where(eq(inventaris_perangkat.id, existing.id))
+          .returning();
+
+        await catatRiwayatTx(tx, {
+          aktor_id: params.actor.id,
+          aktor_nama: params.actor.nama,
+          aksi: 'ubah',
+          modul: 'inventaris_perangkat',
+          record_id: existing.id,
+          nilai_lama: {
+            kondisi: existing.kondisi,
+            lokasi_pemegang: existing.lokasi_pemegang,
+          },
+          nilai_baru: {
+            kondisi: 'Terpasang',
+            lokasi_pemegang: cleanCustomerName,
+          },
+          catatan: params.reason,
+        });
+
+        primaryDevice = updated;
+        resolvedSn = cleanSn;
+        await refreshOtherAttachedDevices(existing.id);
+        return { device: primaryDevice, resolvedSn };
+      }
+    }
+
+    const newDevId = crypto.randomUUID();
+    const resolvedNama =
+      cleanRouterNama || (cleanRouterTipe ? `Router ${cleanRouterTipe}` : 'Router Pelanggan');
+    const newDeviceValues: typeof inventaris_perangkat.$inferInsert = {
+      id: newDevId,
+      nama: resolvedNama,
+      tipe: cleanRouterTipe || null,
+      sn_serial: cleanSn || null,
+      sn_normalized: snNorm,
+      kondisi: 'Terpasang',
+      lokasi_pemegang: cleanCustomerName,
+      foto: params.routerFoto ?? null,
+      foto_path: params.routerFotoPath ?? null,
+      keterangan: buildInstalledDeviceNotes(params.customer, customNoteInput),
+      diarsipkan: false,
+      diarsipkan_oleh: null,
+      diarsipkan_pada: null,
+      created_at: now,
+      updated_at: now,
+    };
+
+    const [inserted] = await tx
+      .insert(inventaris_perangkat)
+      .values(newDeviceValues)
+      .returning();
+
+    await catatRiwayatTx(tx, {
+      aktor_id: params.actor.id,
+      aktor_nama: params.actor.nama,
+      aksi: 'tambah',
+      modul: 'inventaris_perangkat',
+      record_id: newDevId,
+      nilai_baru: {
+        nama: resolvedNama,
+        tipe: cleanRouterTipe || null,
+        sn_serial: cleanSn || null,
+        kondisi: 'Terpasang',
+        lokasi_pemegang: cleanCustomerName,
+      },
+      catatan: params.reason,
+    });
+
+    primaryDevice = inserted;
+    resolvedSn = cleanSn || null;
+    await refreshOtherAttachedDevices(newDevId);
+    return { device: primaryDevice, resolvedSn };
+  }
+
+  await refreshOtherAttachedDevices();
+  return { device: primaryDevice, resolvedSn };
+}
+
+export async function syncMissingCustomerRouters(): Promise<number> {
+  return db.transaction(async (tx) => {
+    const [activeCustomers, allDevices] = await Promise.all([
+      tx.select().from(pelanggan).where(eq(pelanggan.diarsipkan, false)),
+      tx.select().from(inventaris_perangkat),
+    ]);
+
+    const bySnNorm = new Map<string, typeof inventaris_perangkat.$inferSelect>();
+    for (const d of allDevices) {
+      if (d.sn_normalized) {
+        bySnNorm.set(d.sn_normalized.trim().toLowerCase(), d);
+      }
+    }
+
+    const activeCustomersByLower = new Map<string, (typeof pelanggan.$inferSelect)[]>();
+    for (const c of activeCustomers) {
+      const key = c.nama.trim().toLowerCase();
+      if (!key) continue;
+      const list = activeCustomersByLower.get(key) || [];
+      list.push(c);
+      activeCustomersByLower.set(key, list);
+    }
+
+    const now = new Date();
+    let syncedCount = 0;
+
+    for (const c of activeCustomers) {
+      const cleanSn = (c.sn_perangkat || '').trim().slice(0, 120);
+      const snNorm = cleanSn ? cleanSn.toLowerCase() : '';
+      if (!snNorm) continue;
+
+      const existing = bySnNorm.get(snNorm);
+      if (!existing) {
+        const newId = crypto.randomUUID();
+        const insertRow: typeof inventaris_perangkat.$inferInsert = {
+          id: newId,
+          nama: 'Router Pelanggan',
+          tipe: null,
+          sn_serial: cleanSn,
+          sn_normalized: snNorm,
+          kondisi: 'Terpasang',
+          lokasi_pemegang: c.nama.trim(),
+          foto: null,
+          foto_path: null,
+          keterangan: buildInstalledDeviceNotes(c),
+          diarsipkan: false,
+          diarsipkan_oleh: null,
+          diarsipkan_pada: null,
+          created_at: now,
+          updated_at: now,
+        };
+        const [created] = await tx.insert(inventaris_perangkat).values(insertRow).returning();
+        bySnNorm.set(snNorm, created);
+        await catatRiwayatTx(tx, {
+          aktor_id: 'system_sync',
+          aktor_nama: 'Sistem Sinkronisasi',
+          aksi: 'tambah',
+          modul: 'inventaris_perangkat',
+          record_id: newId,
+          nilai_baru: {
+            nama: 'Router Pelanggan',
+            sn_serial: cleanSn,
+            kondisi: 'Terpasang',
+            lokasi_pemegang: c.nama.trim(),
+          },
+          catatan: `Sinkron otomatis router pelanggan lama (${c.nama}) ke daftar perangkat`,
+        });
+        syncedCount += 1;
+      } else if (!existing.diarsipkan) {
+        const sameHolder =
+          (existing.lokasi_pemegang || '').trim().toLowerCase() === c.nama.trim().toLowerCase();
+        if (existing.kondisi === 'Baik' && !existing.lokasi_pemegang) {
+          const nextKet = buildInstalledDeviceNotes(c, extractCustomDeviceNote(existing.keterangan));
+          const [updated] = await tx
+            .update(inventaris_perangkat)
+            .set({
+              kondisi: 'Terpasang',
+              lokasi_pemegang: c.nama.trim(),
+              keterangan: nextKet,
+              updated_at: now,
+            })
+            .where(eq(inventaris_perangkat.id, existing.id))
+            .returning();
+          bySnNorm.set(snNorm, updated);
+          syncedCount += 1;
+        } else if (
+          existing.kondisi === 'Terpasang' &&
+          sameHolder &&
+          !(existing.keterangan || '').includes('Terpasang di:')
+        ) {
+          const nextKet = buildInstalledDeviceNotes(c, extractCustomDeviceNote(existing.keterangan));
+          const [updated] = await tx
+            .update(inventaris_perangkat)
+            .set({
+              keterangan: nextKet,
+              updated_at: now,
+            })
+            .where(eq(inventaris_perangkat.id, existing.id))
+            .returning();
+          bySnNorm.set(snNorm, updated);
+          syncedCount += 1;
+        }
+      }
+    }
+
+    for (const d of allDevices) {
+      if (d.diarsipkan || d.kondisi !== 'Terpasang') continue;
+      if ((d.keterangan || '').includes('Terpasang di:')) continue;
+      const holderLower = (d.lokasi_pemegang || '').trim().toLowerCase();
+      if (!holderLower) continue;
+      const matched = activeCustomersByLower.get(holderLower);
+      if (!matched || matched.length !== 1) continue;
+
+      const nextKet = buildInstalledDeviceNotes(matched[0], extractCustomDeviceNote(d.keterangan));
+      await tx
+        .update(inventaris_perangkat)
+        .set({
+          keterangan: nextKet,
+          updated_at: now,
+        })
+        .where(eq(inventaris_perangkat.id, d.id));
+      syncedCount += 1;
+    }
+
+    return syncedCount;
+  });
 }
 
 export interface SimpanPerbaikanInput {
@@ -784,13 +1703,16 @@ export interface SimpanPerbaikanInput {
   material: MaterialDipakaiRow[];
   perangkat_ids: string[];
   perangkat_names: string[];
+  sn_perangkat_baru?: string | null;
+  old_device_updates?: OldDeviceUpdateInput[];
 }
 
 export async function simpanPerbaikanDenganSinkronTx(
   tx: DbExecutor,
   payload: SimpanPerbaikanInput,
   actor: StaffProfileRow,
-  settings: Pick<ParsedAppSettings, 'jam_tutup_absen' | 'jam_batas_siang'>
+  settings: Pick<ParsedAppSettings, 'jam_tutup_absen' | 'jam_batas_siang'>,
+  lowStockAlerts?: LowStockAlertItem[]
 ): Promise<string> {
   const aggregatedMaterial = agregasiMaterial(payload.material || []);
   const targetId = payload.id || crypto.randomUUID();
@@ -817,6 +1739,8 @@ export async function simpanPerbaikanDenganSinkronTx(
   const finalMaterial = alreadyRecorded ? prevData!.material : aggregatedMaterial;
   let nextMaterialTercatat = alreadyRecorded;
 
+  const effectivePelangganId =
+    prevData && actor.role !== 'admin' ? prevData.pelanggan_id : payload.pelanggan_id;
   const effectivePelangganNama =
     prevData && actor.role !== 'admin' ? prevData.pelanggan_nama : payload.pelanggan_nama;
   const effectiveTanggal =
@@ -826,6 +1750,7 @@ export async function simpanPerbaikanDenganSinkronTx(
   const now = new Date();
 
   if (payload.status === 'Selesai') {
+    const selectedDevices: (typeof inventaris_perangkat.$inferSelect)[] = [];
     for (const pId of perangkatIds) {
       const pRows = await tx
         .select()
@@ -852,6 +1777,7 @@ export async function simpanPerbaikanDenganSinkronTx(
           `Perangkat "${pData.nama}" sudah terpasang pada pelanggan lain (${pData.lokasi_pemegang}).`
         );
       }
+      selectedDevices.push(pData);
     }
 
     if (!alreadyRecorded && finalMaterial.length > 0) {
@@ -862,9 +1788,19 @@ export async function simpanPerbaikanDenganSinkronTx(
         pelangganNama: effectivePelangganNama,
         aggregatedMaterial: finalMaterial,
         actor,
+        lowStockAlerts,
       });
       nextMaterialTercatat = true;
     }
+
+    await applyOldDeviceReplacementsTx(tx, {
+      updates: payload.old_device_updates,
+      excludedIds: perangkatIds,
+      effectivePelangganNama,
+      actor,
+      reasonPrefix: `Penggantian perangkat pada Perbaikan (${targetId})`,
+      now,
+    });
 
     for (const pId of perangkatIds) {
       await tx
@@ -875,6 +1811,27 @@ export async function simpanPerbaikanDenganSinkronTx(
           updated_at: now,
         })
         .where(eq(inventaris_perangkat.id, pId));
+    }
+
+    const prevPerangkatIds = prevData?.perangkat_ids || [];
+    const perangkatChanged =
+      prevPerangkatIds.length !== perangkatIds.length ||
+      perangkatIds.some((id, idx) => prevPerangkatIds[idx] !== id);
+    const explicitSn =
+      typeof payload.sn_perangkat_baru === 'string'
+        ? payload.sn_perangkat_baru.trim().slice(0, 120)
+        : '';
+
+    if (explicitSn || prevData?.status !== 'Selesai' || perangkatChanged) {
+      const resolvedSn = explicitSn || pickPreferredRouterSn(selectedDevices, prevPerangkatIds);
+      if (resolvedSn && effectivePelangganId) {
+        await syncPelangganSnTx(tx, {
+          pelangganId: effectivePelangganId,
+          nextSn: resolvedSn,
+          actor,
+          reason: `Sinkron otomatis SN perangkat dari Perbaikan (${targetId})`,
+        });
+      }
     }
   }
 
@@ -984,13 +1941,16 @@ export interface SimpanPemasanganInput {
   material: MaterialDipakaiRow[];
   perangkat_ids: string[];
   perangkat_names: string[];
+  sn_perangkat_baru?: string | null;
+  old_device_updates?: OldDeviceUpdateInput[];
 }
 
 export async function simpanPemasanganDenganSinkronTx(
   tx: DbExecutor,
   payload: SimpanPemasanganInput,
   actor: StaffProfileRow,
-  settings: Pick<ParsedAppSettings, 'jam_tutup_absen' | 'jam_batas_siang'>
+  settings: Pick<ParsedAppSettings, 'jam_tutup_absen' | 'jam_batas_siang'>,
+  lowStockAlerts?: LowStockAlertItem[]
 ): Promise<string> {
   const aggregatedMaterial = agregasiMaterial(payload.material || []);
   const targetId = payload.id || crypto.randomUUID();
@@ -1017,6 +1977,8 @@ export async function simpanPemasanganDenganSinkronTx(
   const finalMaterial = alreadyRecorded ? prevData!.material : aggregatedMaterial;
   let nextMaterialTercatat = alreadyRecorded;
 
+  const effectivePelangganId =
+    prevData && actor.role !== 'admin' ? prevData.pelanggan_id : payload.pelanggan_id;
   const effectivePelangganNama =
     prevData && actor.role !== 'admin' ? prevData.pelanggan_nama : payload.pelanggan_nama;
   const effectiveTanggal =
@@ -1026,6 +1988,7 @@ export async function simpanPemasanganDenganSinkronTx(
   const now = new Date();
 
   // Pemasangan melarang perangkat Rusak bahkan sebelum Selesai
+  const selectedDevices: (typeof inventaris_perangkat.$inferSelect)[] = [];
   for (const pId of perangkatIds) {
     const pRows = await tx
       .select()
@@ -1058,6 +2021,7 @@ export async function simpanPemasanganDenganSinkronTx(
         `Perangkat "${pData.nama}" sudah terpasang pada pelanggan lain (${pData.lokasi_pemegang}).`
       );
     }
+    selectedDevices.push(pData);
   }
 
   if (payload.status === 'Selesai') {
@@ -1069,9 +2033,19 @@ export async function simpanPemasanganDenganSinkronTx(
         pelangganNama: effectivePelangganNama,
         aggregatedMaterial: finalMaterial,
         actor,
+        lowStockAlerts,
       });
       nextMaterialTercatat = true;
     }
+
+    await applyOldDeviceReplacementsTx(tx, {
+      updates: payload.old_device_updates,
+      excludedIds: perangkatIds,
+      effectivePelangganNama,
+      actor,
+      reasonPrefix: `Penggantian perangkat pada Pemasangan (${targetId})`,
+      now,
+    });
 
     for (const pId of perangkatIds) {
       await tx
@@ -1082,6 +2056,27 @@ export async function simpanPemasanganDenganSinkronTx(
           updated_at: now,
         })
         .where(eq(inventaris_perangkat.id, pId));
+    }
+
+    const prevPerangkatIds = prevData?.perangkat_ids || [];
+    const perangkatChanged =
+      prevPerangkatIds.length !== perangkatIds.length ||
+      perangkatIds.some((id, idx) => prevPerangkatIds[idx] !== id);
+    const explicitSn =
+      typeof payload.sn_perangkat_baru === 'string'
+        ? payload.sn_perangkat_baru.trim().slice(0, 120)
+        : '';
+
+    if (explicitSn || prevData?.status !== 'Selesai' || perangkatChanged) {
+      const resolvedSn = explicitSn || pickPreferredRouterSn(selectedDevices, prevPerangkatIds);
+      if (resolvedSn && effectivePelangganId) {
+        await syncPelangganSnTx(tx, {
+          pelangganId: effectivePelangganId,
+          nextSn: resolvedSn,
+          actor,
+          reason: `Sinkron otomatis SN perangkat dari Pemasangan (${targetId})`,
+        });
+      }
     }
   }
 
@@ -1180,7 +2175,7 @@ export async function tarikUsulanOtomatisSaatArsipTx(
   tx: DbExecutor,
   modul: ModulUsulanServer,
   recordId: string,
-  actor: StaffProfileRow
+  actor: ActorRef
 ): Promise<void> {
   const waitingRows = await tx
     .select()
@@ -1221,4 +2216,105 @@ export async function tarikUsulanOtomatisSaatArsipTx(
       catatan: `Usulan otomatis ditarik saat ${modul} diarsipkan`,
     });
   }
+}
+
+export function normalizeIsoDateOnly(
+  raw: unknown,
+  fieldLabel: string
+): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'string') {
+    throw new DomainError(400, `${fieldLabel} tidak valid (format YYYY-MM-DD).`);
+  }
+  const clean = raw.trim();
+  if (!clean) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    throw new DomainError(400, `${fieldLabel} harus menggunakan format tanggal YYYY-MM-DD.`);
+  }
+  const [y, m, d] = clean.split('-').map((n) => Number(n));
+  const check = new Date(Date.UTC(y, m - 1, d));
+  if (
+    Number.isNaN(check.getTime()) ||
+    check.getUTCFullYear() !== y ||
+    check.getUTCMonth() !== m - 1 ||
+    check.getUTCDate() !== d
+  ) {
+    throw new DomainError(400, `${fieldLabel} tidak merupakan tanggal kalender yang valid.`);
+  }
+  return clean;
+}
+
+export async function resolveCustomerOdpAssignmentTx(
+  tx: DbExecutor,
+  params: {
+    odpId: string | null | undefined;
+    portOdp: unknown;
+    excludePelangganId?: string;
+  }
+): Promise<{ odp_id: string | null; odp_nama: string | null; port_odp: number | null }> {
+  const cleanOdpId = typeof params.odpId === 'string' ? params.odpId.trim() : '';
+  const hasPortInput =
+    params.portOdp !== undefined && params.portOdp !== null && String(params.portOdp).trim() !== '';
+
+  if (!cleanOdpId) {
+    if (hasPortInput) {
+      throw new DomainError(400, 'Pilih ODP / Tiang terlebih dahulu sebelum menentukan nomor port.');
+    }
+    return { odp_id: null, odp_nama: null, port_odp: null };
+  }
+
+  const odpRows = await tx
+    .select()
+    .from(odp_tiang)
+    .where(eq(odp_tiang.id, cleanOdpId))
+    .limit(1);
+  const odp = odpRows[0];
+  if (!odp) {
+    throw new DomainError(404, 'Data ODP / Tiang yang dipilih tidak ditemukan.');
+  }
+  if (odp.diarsipkan) {
+    throw new DomainError(400, `ODP "${odp.kode_odp}" sedang diarsipkan dan tidak bisa dipilih.`);
+  }
+
+  let portNum: number | null = null;
+  if (hasPortInput) {
+    const parsed = Number(params.portOdp);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > odp.kapasitas_port) {
+      throw new DomainError(
+        400,
+        `Nomor Port ODP harus antara 1 sampai ${odp.kapasitas_port} untuk ${odp.kode_odp}.`
+      );
+    }
+    portNum = parsed;
+
+    const conflicting = await tx
+      .select({ id: pelanggan.id, nama: pelanggan.nama })
+      .from(pelanggan)
+      .where(
+        and(
+          eq(pelanggan.odp_id, cleanOdpId),
+          eq(pelanggan.port_odp, portNum),
+          eq(pelanggan.diarsipkan, false)
+        )
+      )
+      .limit(2);
+
+    const occupiedByOther = conflicting.find((c) => c.id !== params.excludePelangganId);
+    if (occupiedByOther) {
+      throw new DomainError(
+        409,
+        `Port ${portNum} pada ${odp.kode_odp} sudah digunakan oleh pelanggan "${occupiedByOther.nama}".`
+      );
+    }
+  }
+
+  const odpLabel = odp.nama_odp && odp.nama_odp !== odp.kode_odp
+    ? `${odp.kode_odp} · ${odp.nama_odp}`
+    : odp.kode_odp;
+
+  return {
+    odp_id: odp.id,
+    odp_nama: odpLabel,
+    port_odp: portNum,
+  };
 }

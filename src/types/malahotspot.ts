@@ -24,6 +24,8 @@ export type PageId =
   | 'pesan'
   | 'profil_saya'
   | 'pelanggan'
+  | 'odp'
+  | 'peta_pelanggan'
   | 'layanan_gangguan'
   | 'absen_hadir'
   | 'perbaikan'
@@ -34,12 +36,14 @@ export type PageId =
   | 'usulan_perubahan'
   | 'riwayat'
   | 'pengaturan'
-  | 'pengguna';
+  | 'pengguna'
+  | 'laporkan_developer';
 
 export interface UserProfile {
   id: string;
   nama: string;
   email: string;
+  pending_email?: string | null;
   telepon?: string | null;
   role: UserRole;
   aktif: boolean;
@@ -64,10 +68,28 @@ export interface Pelanggan {
   vlan?: string | null;
   teknisi_id?: string | null;
   teknisi_nama?: string | null;
+  odp_id?: string | null;
+  odp_nama?: string | null;
+  port_odp?: number | null;
   link_maps?: string | null;
   keterangan_lokasi?: string | null;
   foto_rumah?: string | null;
   foto_rumah_path?: string | null;
+  diarsipkan: boolean;
+  diarsipkan_oleh?: string | null;
+  diarsipkan_pada?: Timestamp | null;
+  created_at?: Timestamp | null;
+  updated_at?: Timestamp | null;
+}
+
+export interface OdpTiang {
+  id: string;
+  kode_odp: string;
+  nama_odp: string;
+  kapasitas_port: number;
+  link_maps?: string | null;
+  lokasi?: string | null;
+  keterangan?: string | null;
   diarsipkan: boolean;
   diarsipkan_oleh?: string | null;
   diarsipkan_pada?: Timestamp | null;
@@ -156,6 +178,8 @@ export interface InventarisPerangkat {
   lokasi_pemegang?: string | null;
   foto?: string | null;
   foto_path?: string | null;
+  tanggal_beli?: string | null;
+  garansi_sampai?: string | null;
   keterangan?: string | null;
   diarsipkan: boolean;
   diarsipkan_oleh?: string | null;
@@ -340,8 +364,22 @@ export interface AppSettingsMap {
   sheets_last_sync?: {
     status: 'success' | 'skipped' | 'error';
     at: string;
+    lastRunAtMs?: number;
+    mode?: 'auto' | 'manual';
     message?: string;
     totalRows?: number;
+  } | null;
+  riwayat_auto_cleanup_enabled: boolean;
+  riwayat_retention_days: number;
+  riwayat_cleanup_interval_hours: number;
+  riwayat_last_cleanup?: {
+    status: 'success' | 'error';
+    at: string;
+    lastRunAtMs?: number;
+    deletedCount: number;
+    retentionDays: number;
+    mode?: 'auto' | 'manual';
+    message?: string;
   } | null;
 }
 
@@ -353,4 +391,26 @@ export interface InAppNotification {
   createdAtMs: number;
   read: boolean;
   senderId?: string;
+}
+
+export type KategoriLaporanDeveloper = 'Bug / Error' | 'Saran Fitur' | 'Kendala Akun' | 'Lainnya';
+export type StatusLaporanDeveloper = 'Baru' | 'Diproses' | 'Selesai';
+
+export interface LaporanDeveloper {
+  id: string;
+  kategori: KategoriLaporanDeveloper;
+  subjek: string;
+  pesan: string;
+  halaman_terkait?: string | null;
+  lampiran_url?: string | null;
+  lampiran_path?: string | null;
+  pengirim_id: string;
+  pengirim_nama: string;
+  pengirim_email: string;
+  pengirim_role: UserRole;
+  status: StatusLaporanDeveloper;
+  catatan_developer?: string | null;
+  email_terkirim: boolean;
+  created_at?: Timestamp | null;
+  updated_at?: Timestamp | null;
 }

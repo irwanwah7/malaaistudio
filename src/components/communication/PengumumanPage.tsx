@@ -3,6 +3,7 @@ import { Archive, ArchiveRestore, Edit3, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
 import { apiFetch, toFriendlyIndonesianError } from '../../services/firebaseClient';
 import { deleteStoragePhoto, uploadValidatedPhoto } from '../../services/storageService';
+import { sanitizeSafeHref } from '../../utils/mapsLinks';
 import { formatCountdownMmSs, formatWitaReadable, getRemainingEditSeconds } from '../../utils/wita';
 import { ModalShell, PaginationBar, PhotoUploadField, SearchInput } from '../ui/DataTableControls';
 import type { Pengumuman } from '../../types/malahotspot';
@@ -263,10 +264,10 @@ export function PengumumanPage() {
                   {item.isi}
                 </p>
 
-                {item.foto && (
-                  <a href={item.foto} target="_blank" rel="noopener noreferrer" className="inline-block">
+                {sanitizeSafeHref(item.foto) && (
+                  <a href={sanitizeSafeHref(item.foto)} target="_blank" rel="noopener noreferrer" className="inline-block">
                     <img
-                      src={item.foto}
+                      src={sanitizeSafeHref(item.foto)}
                       alt={item.judul}
                       referrerPolicy="no-referrer"
                       className="max-h-64 rounded-lg border border-slate-200 dark:border-slate-800 object-cover"

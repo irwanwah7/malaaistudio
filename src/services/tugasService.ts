@@ -35,6 +35,11 @@ export async function ambilTugasGangguanIdempoten(
   );
 }
 
+export interface OldDeviceUpdatePayload {
+  id: string;
+  kondisi: 'Baik' | 'Rusak';
+}
+
 export interface SimpanPerbaikanPayload {
   id?: string;
   gangguan_id?: string | null;
@@ -54,6 +59,8 @@ export interface SimpanPerbaikanPayload {
   material: MaterialDipakai[];
   perangkat_ids: string[];
   perangkat_names: string[];
+  sn_perangkat_baru?: string | null;
+  old_device_updates?: OldDeviceUpdatePayload[];
 }
 
 export async function simpanPerbaikanDenganSinkron(
@@ -89,6 +96,8 @@ export interface SimpanPemasanganPayload {
   material: MaterialDipakai[];
   perangkat_ids: string[];
   perangkat_names: string[];
+  sn_perangkat_baru?: string | null;
+  old_device_updates?: OldDeviceUpdatePayload[];
 }
 
 export async function simpanPemasanganDenganSinkron(

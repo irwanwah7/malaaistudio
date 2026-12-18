@@ -403,6 +403,7 @@ export async function jalankanSinkronSheetsManual(params: {
     totalRows?: number;
   }>('/api/sheets/sync', {
     method: 'POST',
+    timeoutMs: 75_000,
     body: JSON.stringify({
       webhook_url: params.webhook_url || '',
       webhook_token: params.webhook_token || '',

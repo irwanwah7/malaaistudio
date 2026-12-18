@@ -176,7 +176,7 @@ export function TugasSayaPage() {
                       tone={g.status === 'Selesai' ? 'success' : g.status === 'Diproses' ? 'info' : 'warning'}
                     />
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">{g.keluhan}</p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 whitespace-pre-line leading-relaxed">{g.keluhan}</p>
                   <p className="text-[11px] text-slate-500">
                     Utama: {g.ditugaskan_ke_nama || '-'}
                     {g.teknisi_pendamping_nama ? ` · Partner: ${g.teknisi_pendamping_nama}` : ''}

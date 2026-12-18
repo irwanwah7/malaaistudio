@@ -2,12 +2,24 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import {
   AlertTriangle,
+  BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  Database,
   Edit3,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  HardDrive,
   KeyRound,
   Plus,
   RefreshCw,
+  Trash2,
   Undo2,
+  Users,
   X,
 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
@@ -326,7 +338,7 @@ export function UsulanPerubahanPage() {
 
 // ==================== 2. RIWAYAT AUDIT (ADMIN ONLY) ====================
 export function RiwayatPage() {
-  const { profile, pushToast } = useApp();
+  const { profile, settings, setActivePage, pushToast } = useApp();
   const [items, setItems] = useState<RiwayatItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -427,6 +439,7 @@ export function RiwayatPage() {
           <option value="tolak">tolak</option>
           <option value="tarik">tarik</option>
           <option value="mutasi">mutasi</option>
+          <option value="hapus">hapus</option>
           <option value="ambil_tugas">ambil_tugas</option>
           <option value="absen">absen</option>
         </select>
@@ -438,6 +451,36 @@ export function RiwayatPage() {
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Muat Ulang
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
+          <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          {settings.riwayat_auto_cleanup_enabled ? (
+            <span>
+              <strong>Hapus Otomatis Aktif:</strong> log lebih lama dari{' '}
+              <strong>{settings.riwayat_retention_days} hari</strong> dibersihkan tiap{' '}
+              <strong>{settings.riwayat_cleanup_interval_hours} jam</strong>.
+            </span>
+          ) : (
+            <span>
+              Hapus riwayat otomatis terjadwal sedang <strong>nonaktif</strong>.
+            </span>
+          )}
+          {settings.riwayat_last_cleanup && (
+            <span className="font-mono text-[11px] text-slate-500">
+              · Terakhir: {settings.riwayat_last_cleanup.at} WITA (
+              {settings.riwayat_last_cleanup.deletedCount} dihapus)
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setActivePage('pengaturan')}
+          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-medium hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+        >
+          Atur Jadwal Hapus
         </button>
       </div>
 
@@ -1020,6 +1063,194 @@ function generateRandomQrSecret(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+const APPS_SCRIPT_TEMPLATE = `/**
+ * Google Apps Script Web App untuk aplikasi Malahotspot:
+ * 1. Sinkronisasi satu arah (Cloud SQL -> Google Sheets) mode retentif via kolom 'id'.
+ * 2. Penyimpanan foto terkompresi ke Google Drive (15 GB gratis) di folder 'Malahotspot Foto'.
+ */
+function getOrCreateFolder_(parent, name) {
+  var iter = parent.getFoldersByName(name);
+  if (iter.hasNext()) return iter.next();
+  return parent.createFolder(name);
+}
+
+function getMediaRootFolder_() {
+  var customFolderId = PropertiesService.getScriptProperties().getProperty('DRIVE_FOLDER_ID') || '';
+  if (customFolderId) {
+    return DriveApp.getFolderById(customFolderId.trim());
+  }
+  return getOrCreateFolder_(DriveApp.getRootFolder(), 'Malahotspot Foto');
+}
+
+function jsonOut_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  try {
+    var payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var expectedToken = PropertiesService.getScriptProperties().getProperty('SYNC_TOKEN') || '';
+    var incomingToken = payload.token || '';
+    if (!expectedToken || incomingToken !== expectedToken) {
+      return jsonOut_({ ok: false, error: 'Unauthorized' });
+    }
+
+    var action = String(payload.action || '');
+
+    if (action === 'testDrive') {
+      var root = getMediaRootFolder_();
+      return jsonOut_({
+        ok: true,
+        driveOk: true,
+        message: 'Koneksi Google Drive aktif (Folder: ' + root.getName() + ').',
+      });
+    }
+
+    if (action === 'uploadMedia') {
+      var allowedFolders = {
+        pelanggan: true,
+        perbaikan: true,
+        inventaris_perangkat: true,
+        komentar: true,
+        pesan: true,
+        pengumuman: true,
+        branding: true,
+      };
+      var folderName = String(payload.folder || 'lainnya').trim();
+      if (!allowedFolders[folderName]) folderName = 'lainnya';
+      var rootFolder = getMediaRootFolder_();
+      var subFolder = getOrCreateFolder_(rootFolder, folderName);
+      var bytes = Utilities.base64Decode(String(payload.dataBase64 || ''));
+      var mimeType = String(payload.mimeType || 'image/webp');
+      var fileName = String(payload.fileName || 'foto.webp').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+      var blob = Utilities.newBlob(bytes, mimeType, fileName);
+      var created = subFolder.createFile(blob);
+      return jsonOut_({ ok: true, fileId: created.getId() });
+    }
+
+    if (action === 'getMedia') {
+      var getFileId = String(payload.fileId || '').trim();
+      if (!getFileId) return jsonOut_({ ok: false, error: 'Missing fileId' });
+      var targetFile = DriveApp.getFileById(getFileId);
+      if (targetFile.isTrashed()) return jsonOut_({ ok: false, error: 'File trashed' });
+      var blobData = targetFile.getBlob();
+      return jsonOut_({
+        ok: true,
+        mimeType: blobData.getContentType() || 'image/webp',
+        dataBase64: Utilities.base64Encode(blobData.getBytes()),
+      });
+    }
+
+    if (action === 'renameMedia') {
+      var renFileId = String(payload.fileId || '').trim();
+      var renFileName = String(payload.fileName || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!renFileId || !renFileName) {
+        return jsonOut_({ ok: false, error: 'Missing fileId or fileName' });
+      }
+      var renFile = DriveApp.getFileById(renFileId);
+      if (!renFile.isTrashed()) {
+        renFile.setName(renFileName);
+      }
+      return jsonOut_({ ok: true, renamed: true, fileName: renFileName });
+    }
+
+    if (action === 'deleteMedia') {
+      var delFileId = String(payload.fileId || '').trim();
+      if (delFileId) {
+        DriveApp.getFileById(delFileId).setTrashed(true);
+      }
+      return jsonOut_({ ok: true });
+    }
+
+    if (payload.testOnly) {
+      return jsonOut_({ ok: true, message: 'Koneksi Apps Script aktif.' });
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var modules = payload.modules || [];
+    if (!modules.length) {
+      return jsonOut_({ ok: true, status: 'skipped' });
+    }
+
+    modules.forEach(function (mod) {
+      var sheetName = String(mod.nama || mod.koleksi).slice(0, 99);
+      var sheet = ss.getSheetByName(sheetName);
+      if (!sheet) {
+        sheet = ss.insertSheet(sheetName);
+      }
+      var headers = mod.headers || [];
+      var rows = mod.rows || [];
+      if (!headers.length) return;
+
+      var existingLastRow = sheet.getLastRow();
+      var existingLastCol = sheet.getLastColumn();
+      var currentHeaders = existingLastRow >= 1 && existingLastCol >= 1
+        ? sheet.getRange(1, 1, 1, existingLastCol).getValues()[0]
+        : [];
+
+      // Pertahankan kolom tambahan buatan user di sebelah kanan header modul
+      for (var c = 0; c < headers.length; c++) {
+        if (currentHeaders[c] !== headers[c]) {
+          sheet.getRange(1, c + 1).setValue(headers[c]);
+        }
+      }
+
+      var idColIdx = headers.indexOf('id');
+      if (idColIdx === -1) return;
+
+      var idMap = {};
+      if (existingLastRow > 1) {
+        var idValues = sheet.getRange(2, idColIdx + 1, existingLastRow - 1, 1).getValues();
+        for (var r = 0; r < idValues.length; r++) {
+          var existingId = String(idValues[r][0] || '').trim();
+          if (existingId) {
+            idMap[existingId] = r + 2;
+          }
+        }
+      }
+
+      rows.forEach(function (row) {
+        var rowId = String(row[idColIdx] || '').trim();
+        if (!rowId) return;
+        if (idMap[rowId]) {
+          sheet.getRange(idMap[rowId], 1, 1, headers.length).setValues([row]);
+        } else {
+          sheet.appendRow(row);
+        }
+      });
+    });
+
+    return jsonOut_({ ok: true, synced: modules.length });
+  } catch (err) {
+    return jsonOut_({ ok: false, error: String(err) });
+  }
+}`;
+
 export function PengaturanPage() {
   const {
     profile,
@@ -1045,6 +1276,21 @@ export function PengaturanPage() {
   const [jamBatasSiang, setJamBatasSiang] = useState(settings.jam_batas_siang);
   const [jamTutupAbsen, setJamTutupAbsen] = useState(settings.jam_tutup_absen);
   const [intervalSheets, setIntervalSheets] = useState(String(settings.interval_sinkron_sheets));
+  const [riwayatAutoCleanup, setRiwayatAutoCleanup] = useState(settings.riwayat_auto_cleanup_enabled);
+  const [riwayatRetentionDays, setRiwayatRetentionDays] = useState(
+    String(settings.riwayat_retention_days)
+  );
+  const [riwayatCleanupIntervalHours, setRiwayatCleanupIntervalHours] = useState(
+    String(settings.riwayat_cleanup_interval_hours)
+  );
+  const [cleanupPreview, setCleanupPreview] = useState<{
+    retentionDays: number;
+    totalRows: number;
+    eligibleCount: number;
+  } | null>(null);
+  const [loadingCleanupPreview, setLoadingCleanupPreview] = useState(false);
+  const [runningCleanup, setRunningCleanup] = useState(false);
+  const [confirmManualCleanup, setConfirmManualCleanup] = useState(false);
 
   const [newQrSecret, setNewQrSecret] = useState('');
   const [maskedQrSecret, setMaskedQrSecret] = useState('');
@@ -1053,9 +1299,43 @@ export function PengaturanPage() {
   const [webhookUrl, setWebhookUrl] = useState('');
   const [newWebhookToken, setNewWebhookToken] = useState('');
   const [maskedToken, setMaskedToken] = useState('');
+  const [driveEnabled, setDriveEnabled] = useState(false);
+  const [testingDrive, setTestingDrive] = useState(false);
+  const [migratingDrive, setMigratingDrive] = useState(false);
+  const [migrateProgress, setMigrateProgress] = useState('');
+  const [renamingDrive, setRenamingDrive] = useState(false);
+  const [renameProgress, setRenameProgress] = useState('');
+  const [showWebhookToken, setShowWebhookToken] = useState(false);
+  const [showSheetsGuide, setShowSheetsGuide] = useState(true);
+  const [copiedScript, setCopiedScript] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+
+  const [quotaData, setQuotaData] = useState<{
+    projectId: string;
+    database: {
+      usedBytes: number | null;
+      limitBytes: number;
+      totalRows: number;
+      tables: { modul: string; rows: number }[];
+    };
+    auth: {
+      totalUsers: number;
+      activeUsers: number;
+      inactiveUsers: number;
+      mauLimit: number;
+    };
+    storage: {
+      trackedPhotoCount: number;
+      cloudSqlPhotoCount?: number;
+      drivePhotoCount?: number;
+      driveEnabled?: boolean;
+    };
+    measuredAt: string;
+  } | null>(null);
+  const [loadingQuota, setLoadingQuota] = useState(false);
+  const [showTableBreakdown, setShowTableBreakdown] = useState(false);
 
   useEffect(() => {
     setAppNama(settings.app_nama);
@@ -1064,6 +1344,9 @@ export function PengaturanPage() {
     setJamBatasSiang(settings.jam_batas_siang);
     setJamTutupAbsen(settings.jam_tutup_absen);
     setIntervalSheets(String(settings.interval_sinkron_sheets));
+    setRiwayatAutoCleanup(settings.riwayat_auto_cleanup_enabled);
+    setRiwayatRetentionDays(String(settings.riwayat_retention_days));
+    setRiwayatCleanupIntervalHours(String(settings.riwayat_cleanup_interval_hours));
   }, [settings]);
 
   const profileId = profile?.id ?? null;
@@ -1075,18 +1358,62 @@ export function PengaturanPage() {
       const res = await apiFetch<{
         qr?: { has_secret?: boolean; qr_secret_masked?: string };
         sheets?: { webhook_url?: string; has_token?: boolean; token_masked?: string };
+        drive?: { enabled?: boolean };
       }>('/api/pengaturan/secrets');
       setMaskedQrSecret(res.qr?.qr_secret_masked || '');
       setWebhookUrl(res.sheets?.webhook_url || '');
       setMaskedToken(res.sheets?.token_masked || '');
+      setDriveEnabled(Boolean(res.drive?.enabled));
     } catch {
       // Abaikan jika gagal memuat metadata rahasia
     }
   }, [profileId, profileRole]);
 
+  const loadQuota = useCallback(async () => {
+    if (!profileId || profileRole !== 'admin') return;
+    setLoadingQuota(true);
+    try {
+      const res = await apiFetch<NonNullable<typeof quotaData>>('/api/pengaturan/quota');
+      setQuotaData(res);
+    } catch {
+      // Abaikan jika gagal memuat kuota
+    } finally {
+      setLoadingQuota(false);
+    }
+  }, [profileId, profileRole]);
+
+  const loadCleanupPreview = useCallback(
+    async (daysRaw: string) => {
+      if (!profileId || profileRole !== 'admin') return;
+      const days = Math.max(7, Math.min(3650, Math.round(Number(daysRaw) || 90)));
+      setLoadingCleanupPreview(true);
+      try {
+        const res = await apiFetch<{
+          retentionDays: number;
+          totalRows: number;
+          eligibleCount: number;
+        }>(`/api/riwayat/cleanup-preview?retentionDays=${days}`);
+        setCleanupPreview(res);
+      } catch {
+        // Abaikan jika gagal memuat pratinjau pembersihan
+      } finally {
+        setLoadingCleanupPreview(false);
+      }
+    },
+    [profileId, profileRole]
+  );
+
   useEffect(() => {
     void loadSecretsMeta();
-  }, [loadSecretsMeta]);
+    void loadQuota();
+  }, [loadSecretsMeta, loadQuota]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadCleanupPreview(riwayatRetentionDays);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [riwayatRetentionDays, loadCleanupPreview]);
 
   if (!profile || profile.role !== 'admin') {
     return <p className="text-sm text-rose-600">Halaman ini khusus Administrator.</p>;
@@ -1117,6 +1444,11 @@ export function PengaturanPage() {
 
       const qrSec = Math.max(10, Math.min(300, Number(intervalQr) || 30));
       const sheetMin = Math.max(1, Math.min(1440, Number(intervalSheets) || 5));
+      const retentionDaysVal = Math.max(7, Math.min(3650, Math.round(Number(riwayatRetentionDays) || 90)));
+      const cleanupHoursVal = Math.max(
+        1,
+        Math.min(720, Math.round(Number(riwayatCleanupIntervalHours) || 24))
+      );
 
       await apiFetch('/api/pengaturan', {
         method: 'PUT',
@@ -1127,6 +1459,9 @@ export function PengaturanPage() {
           jam_batas_siang: jamBatasSiang || '12:00',
           jam_tutup_absen: jamTutupAbsen || '23:59',
           interval_sinkron_sheets: String(sheetMin),
+          riwayat_auto_cleanup_enabled: riwayatAutoCleanup,
+          riwayat_retention_days: retentionDaysVal,
+          riwayat_cleanup_interval_hours: cleanupHoursVal,
           ...(clearQrSecret
             ? { clear_qr_secret: true }
             : trimmedNewQr
@@ -1134,13 +1469,19 @@ export function PengaturanPage() {
               : {}),
           webhook_url: webhookUrl.trim(),
           ...(newWebhookToken.trim() ? { webhook_token: newWebhookToken.trim() } : {}),
+          drive_enabled: driveEnabled,
         }),
       });
 
       setNewQrSecret('');
       setClearQrSecret(false);
       setNewWebhookToken('');
-      await Promise.all([loadSecretsMeta(), refreshData(true)]);
+      await Promise.all([
+        loadSecretsMeta(),
+        loadQuota(),
+        loadCleanupPreview(String(retentionDaysVal)),
+        refreshData(true),
+      ]);
 
       pushToast({ type: 'success', title: 'Pengaturan berhasil disimpan.' });
     } catch (err) {
@@ -1151,6 +1492,179 @@ export function PengaturanPage() {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRunManualRiwayatCleanup = async () => {
+    const retentionDaysVal = Math.max(
+      7,
+      Math.min(3650, Math.round(Number(riwayatRetentionDays) || 90))
+    );
+    setRunningCleanup(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        deletedCount: number;
+        retentionDays: number;
+        at: string;
+        message: string;
+      }>('/api/riwayat/cleanup', {
+        method: 'POST',
+        body: JSON.stringify({ retention_days: retentionDaysVal }),
+      });
+      setConfirmManualCleanup(false);
+      await Promise.all([
+        loadCleanupPreview(String(retentionDaysVal)),
+        loadQuota(),
+        refreshData(true),
+      ]);
+      pushToast({
+        type: 'success',
+        title: 'Pembersihan riwayat selesai',
+        description: res.message,
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Gagal membersihkan riwayat',
+        description: toFriendlyIndonesianError(err),
+      });
+    } finally {
+      setRunningCleanup(false);
+    }
+  };
+
+  const handleTestDrive = async () => {
+    setTestingDrive(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>('/api/pengaturan/drive/test', {
+        method: 'POST',
+        timeoutMs: 90_000,
+        body: JSON.stringify({
+          webhook_url: webhookUrl.trim(),
+          webhook_token: newWebhookToken.trim(),
+        }),
+      });
+      pushToast({
+        type: 'success',
+        title: 'Akses Google Drive Aktif',
+        description: res.message,
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Uji Google Drive gagal',
+        description: toFriendlyIndonesianError(err),
+      });
+    } finally {
+      setTestingDrive(false);
+    }
+  };
+
+  const handleMigrateDrive = async () => {
+    setMigratingDrive(true);
+    setMigrateProgress('Menyiapkan pemindahan...');
+    let totalMoved = 0;
+    try {
+      for (let step = 0; step < 200; step++) {
+        const res = await apiFetch<{
+          ok: boolean;
+          migrated: number;
+          failed: number;
+          remaining: number;
+          error?: string | null;
+        }>('/api/pengaturan/drive/migrate', {
+          method: 'POST',
+          timeoutMs: 90_000,
+        });
+        totalMoved += res.migrated;
+        setMigrateProgress(
+          res.remaining > 0
+            ? `Dipindahkan ${totalMoved} · sisa ${res.remaining}...`
+            : `Selesai (${totalMoved} foto)`
+        );
+        if (!res.ok && res.error) {
+          throw new Error(res.error);
+        }
+        if (res.remaining === 0 || res.migrated === 0) {
+          break;
+        }
+      }
+      await loadQuota();
+      pushToast({
+        type: 'success',
+        title: 'Migrasi foto selesai',
+        description:
+          totalMoved > 0
+            ? `${totalMoved} foto lama berhasil dipindahkan ke Google Drive dan ruang Cloud SQL dibebaskan.`
+            : 'Tidak ada foto lama di Cloud SQL yang perlu dipindahkan.',
+      });
+    } catch (err) {
+      await loadQuota();
+      pushToast({
+        type: 'error',
+        title:
+          totalMoved > 0
+            ? `Sebagian dipindahkan (${totalMoved} foto), namun terhenti`
+            : 'Gagal memindahkan foto ke Drive',
+        description: toFriendlyIndonesianError(err),
+      });
+    } finally {
+      setMigratingDrive(false);
+      setMigrateProgress('');
+    }
+  };
+
+  const handleRenameDrivePhotos = async () => {
+    setRenamingDrive(true);
+    setRenameProgress('Menyiapkan pembaruan nama...');
+    let totalRenamed = 0;
+    let offset = 0;
+    try {
+      for (let step = 0; step < 200; step++) {
+        const res = await apiFetch<{
+          ok: boolean;
+          renamed: number;
+          skipped: number;
+          total: number;
+          nextOffset: number | null;
+          remaining: number;
+        }>('/api/pengaturan/drive/rename-existing', {
+          method: 'POST',
+          timeoutMs: 90_000,
+          body: JSON.stringify({ offset }),
+        });
+        totalRenamed += res.renamed;
+        setRenameProgress(
+          res.remaining > 0
+            ? `Diperbarui ${totalRenamed} · sisa ${res.remaining}...`
+            : `Selesai (${totalRenamed} foto)`
+        );
+        if (res.nextOffset === null) {
+          break;
+        }
+        offset = res.nextOffset;
+      }
+      pushToast({
+        type: 'success',
+        title: 'Nama foto Drive diperbarui',
+        description:
+          totalRenamed > 0
+            ? `${totalRenamed} foto di Google Drive berhasil dinamai sesuai Nama - Alamat.`
+            : 'Tidak ada foto pelanggan/perbaikan/perangkat di Google Drive yang perlu diubah.',
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title:
+          totalRenamed > 0
+            ? `Sebagian diperbarui (${totalRenamed} foto), namun terhenti`
+            : 'Gagal memperbarui nama foto Drive',
+        description: toFriendlyIndonesianError(err),
+      });
+    } finally {
+      setRenamingDrive(false);
+      setRenameProgress('');
     }
   };
 
@@ -1192,8 +1706,233 @@ export function PengaturanPage() {
     }
   };
 
+  const dbUsedBytes = quotaData?.database.usedBytes ?? null;
+  const dbLimitBytes = quotaData?.database.limitBytes || 1024 * 1024 * 1024;
+  const dbPercent =
+    dbUsedBytes !== null && dbLimitBytes > 0
+      ? Math.min(100, (dbUsedBytes / dbLimitBytes) * 100)
+      : 0;
+  const dbUsedMb =
+    dbUsedBytes !== null ? (dbUsedBytes / (1024 * 1024)).toFixed(2) : '-';
+  const dbLimitMb = Math.round(dbLimitBytes / (1024 * 1024));
+  const authPercent = quotaData
+    ? Math.min(100, (quotaData.auth.totalUsers / quotaData.auth.mauLimit) * 100)
+    : 0;
+  const quotaProjectId = quotaData?.projectId || 'skilled-space-m91ww';
+
   return (
     <div className="max-w-3xl space-y-6">
+      {/* Monitoring Kuota Free Tier (Khusus Admin) */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold">Monitoring Kuota Free Tier</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pantau kapasitas database &amp; pengguna langsung dari aplikasi. Pemakaian Compute Units
+              &amp; bandwidth resmi dapat dicek melalui Console Google.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loadingQuota}
+            onClick={() => void loadQuota()}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingQuota ? 'animate-spin' : ''}`} />
+            Muat Ulang
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          {/* 1. Database Cloud SQL */}
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span className="font-medium text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                <Database className="w-3.5 h-3.5 text-sky-600" />
+                Database SQL
+              </span>
+              <span className="font-mono">
+                {dbUsedBytes !== null ? `${dbPercent.toFixed(2)}%` : '-'}
+              </span>
+            </div>
+            <div className="text-sm font-semibold font-mono tabular-nums">
+              {dbUsedMb} MB{' '}
+              <span className="text-xs font-normal text-slate-500">/ {dbLimitMb} MB</span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  dbPercent >= 90
+                    ? 'bg-rose-500'
+                    : dbPercent >= 70
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
+                }`}
+                style={{ width: `${dbUsedBytes ? Math.max(1.5, dbPercent) : 0}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Total {quotaData ? quotaData.database.totalRows.toLocaleString('id-ID') : '-'} baris
+              data tersimpan (batas gratis 1 GB).
+            </p>
+          </div>
+
+          {/* 2. Akun Pengguna (Firebase Auth) */}
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span className="font-medium text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-sky-600" />
+                Akun Login
+              </span>
+              <span className="font-mono">
+                {quotaData ? `${authPercent.toFixed(3)}%` : '-'}
+              </span>
+            </div>
+            <div className="text-sm font-semibold font-mono tabular-nums">
+              {quotaData ? quotaData.auth.totalUsers.toLocaleString('id-ID') : '-'}{' '}
+              <span className="text-xs font-normal text-slate-500">/ 50.000 MAU</span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-sky-500 transition-all"
+                style={{
+                  width: `${quotaData && quotaData.auth.totalUsers > 0 ? Math.max(1.5, authPercent) : 0}%`,
+                }}
+              />
+            </div>
+            <p className="text-[11px] text-slate-500">
+              {quotaData
+                ? `${quotaData.auth.activeUsers} aktif · ${quotaData.auth.inactiveUsers} nonaktif.`
+                : 'Memuat jumlah akun...'}
+            </p>
+          </div>
+
+          {/* 3. Lampiran Foto (Cloud SQL / Google Drive) */}
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span className="font-medium text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 text-sky-600" />
+                Penyimpanan Foto
+              </span>
+              <span className="font-mono text-[11px]">
+                {quotaData?.storage.driveEnabled ? 'Google Drive 15 GB' : 'Cloud SQL 1 GB'}
+              </span>
+            </div>
+            <div className="text-sm font-semibold font-mono tabular-nums">
+              {quotaData ? quotaData.storage.trackedPhotoCount.toLocaleString('id-ID') : '-'}{' '}
+              <span className="text-xs font-normal text-slate-500">foto tercatat</span>
+            </div>
+            <p className="text-[11px] text-slate-500 pt-1">
+              {quotaData
+                ? `${quotaData.storage.drivePhotoCount ?? 0} di Google Drive · ${quotaData.storage.cloudSqlPhotoCount ?? 0} di Cloud SQL.`
+                : 'Memuat ringkasan foto...'}
+            </p>
+            {(quotaData?.storage.cloudSqlPhotoCount ?? 0) > 0 && (
+              <button
+                type="button"
+                disabled={migratingDrive || !quotaData?.storage.driveEnabled}
+                onClick={() => void handleMigrateDrive()}
+                title={
+                  quotaData?.storage.driveEnabled
+                    ? 'Pindahkan semua foto lama di Cloud SQL ke Google Drive tanpa merusak tautan foto'
+                    : 'Aktifkan dan simpan Google Drive terlebih dahulu'
+                }
+                className="w-full mt-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 disabled:opacity-50"
+              >
+                {migratingDrive
+                  ? migrateProgress || 'Memindahkan ke Drive...'
+                  : `Pindahkan ${quotaData?.storage.cloudSqlPhotoCount} Foto Lama ke Drive`}
+              </button>
+            )}
+            {(quotaData?.storage.drivePhotoCount ?? 0) > 0 && quotaData?.storage.driveEnabled && (
+              <button
+                type="button"
+                disabled={renamingDrive || migratingDrive}
+                onClick={() => void handleRenameDrivePhotos()}
+                title="Ubah nama foto yang sudah ada di Google Drive menjadi format Nama - Alamat (butuh kode Apps Script terbaru)"
+                className="w-full mt-1 px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 text-[11px] font-medium hover:bg-sky-100/70 dark:hover:bg-sky-900/40 disabled:opacity-50"
+              >
+                {renamingDrive
+                  ? renameProgress || 'Memperbarui nama foto...'
+                  : 'Perbarui Nama Foto Drive (Nama - Alamat)'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setShowTableBreakdown((v) => !v)}
+            className="text-xs font-medium text-slate-700 dark:text-slate-300 inline-flex items-center gap-1 hover:underline"
+          >
+            {showTableBreakdown ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+            {showTableBreakdown
+              ? 'Sembunyikan Rincian Baris per Modul'
+              : 'Lihat Rincian Baris per Modul'}
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <a
+              href={`https://console.firebase.google.com/project/${encodeURIComponent(quotaProjectId)}/usage`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+            >
+              Firebase Usage
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <a
+              href={`https://console.firebase.google.com/project/${encodeURIComponent(quotaProjectId)}/storage`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+            >
+              Storage Bucket
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <a
+              href={`https://console.cloud.google.com/sql/instances?project=${encodeURIComponent(quotaProjectId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+            >
+              Cloud SQL Console
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <a
+              href={`https://console.cloud.google.com/iam-admin/quotas?project=${encodeURIComponent(quotaProjectId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+            >
+              Google Cloud Quotas
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+
+        {showTableBreakdown && quotaData && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+            {quotaData.database.tables.map((t) => (
+              <div
+                key={t.modul}
+                className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
+              >
+                <span className="text-slate-600 dark:text-slate-300 truncate pr-2">{t.modul}</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {t.rows.toLocaleString('id-ID')}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       <form
         onSubmit={handleSaveAll}
         className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-6"
@@ -1324,9 +2063,12 @@ export function PengaturanPage() {
         <div className="border-t border-slate-200 dark:border-slate-800 pt-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-base font-semibold">Sinkronisasi Google Sheets (1 Arah)</h3>
+              <h3 className="text-base font-semibold">
+                Sinkronisasi Google Sheets &amp; Penyimpanan Foto Google Drive
+              </h3>
               <p className="text-xs text-slate-500">
-                Ekspor otomatis berbasis retensi ke Apps Script Web App tanpa menyertakan foto atau log chat.
+                Ekspor otomatis ke Google Sheets serta opsi menyimpan semua foto baru ke Google Drive
+                (15 GB gratis) via satu Apps Script Web App.
               </p>
             </div>
             <span className="text-xs font-mono text-slate-500">
@@ -1360,33 +2102,100 @@ export function PengaturanPage() {
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium mb-1">
-              Webhook Token Rahasia (SHEETS_WEBHOOK_TOKEN){' '}
-              {maskedToken && (
-                <span className="font-mono text-emerald-600 dark:text-emerald-400">
-                  (Tersimpan: {maskedToken})
-                </span>
-              )}
-            </label>
-            <input
-              type="password"
-              value={newWebhookToken}
-              onChange={(e) => setNewWebhookToken(e.target.value)}
-              placeholder={
-                maskedToken
-                  ? 'Kosongkan jika tidak mengubah token tersimpan'
-                  : 'Masukkan token rahasia webhook...'
-              }
-              className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-medium">
+                Webhook Token Rahasia (SHEETS_WEBHOOK_TOKEN){' '}
+                {maskedToken && (
+                  <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                    (Tersimpan: {maskedToken})
+                  </span>
+                )}
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewWebhookToken(generateRandomQrSecret());
+                    setShowWebhookToken(true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  Buat Token Acak
+                </button>
+                {newWebhookToken.trim() && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafe(newWebhookToken.trim());
+                      pushToast(
+                        ok
+                          ? { type: 'success', title: 'Token baru disalin ke clipboard.' }
+                          : { type: 'error', title: 'Gagal menyalin otomatis. Silakan salin manual dari kotak input.' }
+                      );
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Copy className="w-3 h-3" />
+                    Salin Token
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="relative">
+              <input
+                type={showWebhookToken ? 'text' : 'password'}
+                value={newWebhookToken}
+                onChange={(e) => setNewWebhookToken(e.target.value)}
+                placeholder={
+                  maskedToken
+                    ? 'Kosongkan jika tidak mengubah token tersimpan'
+                    : 'Masukkan token rahasia webhook (sama dengan SYNC_TOKEN di Apps Script)...'
+                }
+                className="w-full pl-3 pr-10 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <button
+                type="button"
+                onClick={() => setShowWebhookToken((v) => !v)}
+                aria-label={showWebhookToken ? 'Sembunyikan token' : 'Tampilkan token'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                {showWebhookToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
+
+          <label className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={driveEnabled}
+              onChange={(e) => setDriveEnabled(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300"
+            />
+            <div className="space-y-0.5 text-xs">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                Simpan Foto ke Google Drive (Gratis 15 GB via Apps Script)
+              </div>
+              <p className="text-slate-500">
+                Jika dicentang, foto rumah pelanggan, perbaikan, inventaris, dan chat baru akan
+                disimpan ke folder <span className="font-mono">Malahotspot Foto</span> di Google
+                Drive Anda agar kuota 1 GB database SQL tetap hemat. Foto pelanggan otomatis dinamai{' '}
+                <strong>Nama Pelanggan - Alamat</strong> (salin ulang &amp; deploy versi baru Apps
+                Script agar spasi terbaca rapi dan fitur ubah nama foto lama aktif).
+              </p>
+            </div>
+          </label>
 
           {settings.sheets_last_sync && (
             <div className="text-xs p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-0.5">
               <div>
                 <span className="text-slate-500">Status Terakhir:</span>{' '}
                 <strong className="uppercase">{settings.sheets_last_sync.status}</strong>{' '}
+                {settings.sheets_last_sync.mode && (
+                  <span className="text-slate-600 dark:text-slate-300 font-medium">
+                    ({settings.sheets_last_sync.mode === 'auto' ? 'Otomatis Server' : 'Manual'})
+                  </span>
+                )}{' '}
                 <span className="font-mono text-slate-500">({settings.sheets_last_sync.at} WITA)</span>
               </div>
               {settings.sheets_last_sync.message && (
@@ -1395,25 +2204,382 @@ export function PengaturanPage() {
             </div>
           )}
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => handleSheetsAction(true)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                Uji Koneksi Sheets
+              </button>
+              <button
+                type="button"
+                disabled={testingDrive}
+                onClick={() => void handleTestDrive()}
+                className="px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              >
+                <HardDrive className={`w-3.5 h-3.5 ${testingDrive ? 'animate-pulse' : ''}`} />
+                {testingDrive ? 'Menguji Drive...' : 'Uji Akses Drive'}
+              </button>
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => handleSheetsAction(false)}
+                className="px-3.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                Sinkronkan Sekarang
+              </button>
+            </div>
             <button
               type="button"
-              disabled={syncing}
-              onClick={() => handleSheetsAction(true)}
-              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              onClick={() => setShowSheetsGuide((v) => !v)}
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              Uji Koneksi
+              <BookOpen className="w-3.5 h-3.5 text-sky-600" />
+              Panduan Spreadsheet &amp; Drive
+              {showSheetsGuide ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
             </button>
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => handleSheetsAction(false)}
-              className="px-3.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-sky-50 dark:hover:bg-sky-950/40"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              Sinkronkan Sekarang
-            </button>
+          </div>
+
+          {showSheetsGuide && (
+            <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/50 dark:bg-sky-950/20 p-4 sm:p-5 space-y-4 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200/70 dark:border-sky-900/70 pb-3">
+                <div className="flex items-center gap-2 font-semibold text-sm text-slate-900 dark:text-slate-100">
+                  <BookOpen className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Panduan Menautkan Google Spreadsheet &amp; Foto Google Drive (15 GB)</span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  Gratis · Tanpa OAuth Tambahan
+                </span>
+              </div>
+
+              <ol className="space-y-3 list-decimal pl-4">
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    Buat File Google Spreadsheet Baru:
+                  </strong>{' '}
+                  Buka Google Sheets (<span className="font-mono">sheets.google.com</span>) lalu buat
+                  spreadsheet kosong baru (misalnya bernama{' '}
+                  <span className="font-mono">Rekap Operasional Malahotspot</span>). Anda{' '}
+                  <strong>tidak perlu</strong> membuat tab sheet secara manual—skrip akan membuatkan
+                  tab otomatis. Untuk foto, skrip juga otomatis membuat folder{' '}
+                  <span className="font-mono">Malahotspot Foto</span> di Google Drive Anda.
+                </li>
+
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    Pasang Kode di Google Apps Script:
+                  </strong>{' '}
+                  Di menu atas Google Spreadsheet, pilih{' '}
+                  <strong>Ekstensi (Extensions) → Apps Script</strong>. Hapus seluruh isi bawaan di
+                  editor (<span className="font-mono">Code.gs</span>), tempel kode di bawah ini, lalu
+                  simpan (<span className="font-mono">Ctrl+S</span> / ikon disket).
+                </li>
+
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    Tambahkan Token Keamanan (<span className="font-mono">SYNC_TOKEN</span>):
+                  </strong>
+                  <ul className="list-disc pl-4 mt-1 space-y-1 text-slate-600 dark:text-slate-400">
+                    <li>
+                      Di sidebar kiri editor Apps Script, klik ikon roda gigi{' '}
+                      <strong>Setelan Proyek (Project Settings)</strong>.
+                    </li>
+                    <li>
+                      Gulir ke bawah ke bagian <strong>Properti Skrip (Script Properties)</strong> →
+                      klik <strong>Tambahkan properti skrip</strong>.
+                    </li>
+                    <li>
+                      Isi <strong>Properti</strong> dengan <span className="font-mono">SYNC_TOKEN</span>{' '}
+                      (huruf besar semua) dan isi <strong>Nilai</strong> dengan token rahasia Anda
+                      (bisa pakai <strong>Buat Token Acak → Salin Token</strong> di form di atas).
+                    </li>
+                    <li>
+                      <em>(Opsional)</em> Jika ingin menyimpan foto di folder Drive tertentu, tambah
+                      properti <span className="font-mono">DRIVE_FOLDER_ID</span> berisi ID folder
+                      Google Drive tujuan.
+                    </li>
+                  </ul>
+                </li>
+
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    Deploy sebagai Aplikasi Web (Web App):
+                  </strong>
+                  <ul className="list-disc pl-4 mt-1 space-y-1 text-slate-600 dark:text-slate-400">
+                    <li>
+                      Klik tombol biru <strong>Terapkan (Deploy) → Deployment baru (New deployment)</strong>{' '}
+                      di kanan atas.
+                    </li>
+                    <li>
+                      Klik ikon roda gigi di sebelah <em>Pilih jenis</em> → pilih{' '}
+                      <strong>Aplikasi web (Web app)</strong>.
+                    </li>
+                    <li>
+                      <strong>Jalankan sebagai (Execute as):</strong> pilih{' '}
+                      <strong>Saya (Me)</strong>.
+                    </li>
+                    <li>
+                      <strong>Yang memiliki akses (Who has access):</strong> pilih{' '}
+                      <strong>Siapa saja (Anyone)</strong>{' '}
+                      <em>
+                        (keamanan tetap dikunci oleh <span className="font-mono">SYNC_TOKEN</span>)
+                      </em>
+                      .
+                    </li>
+                    <li>
+                      Klik <strong>Terapkan (Deploy)</strong> → <strong>Otorisasi akses → Tinjau
+                      izin → Lanjutan (Advanced) → Buka proyek → Izinkan (Allow)</strong> agar izin
+                      Sheets dan Google Drive aktif.
+                    </li>
+                    <li>
+                      Salin <strong>URL Aplikasi Web</strong> yang berakhiran{' '}
+                      <span className="font-mono">/exec</span>.
+                    </li>
+                  </ul>
+                </li>
+
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    Hubungkan, Uji, &amp; Aktifkan Penyimpanan Foto Drive:
+                  </strong>{' '}
+                  Tempel URL <span className="font-mono">/exec</span> dan{' '}
+                  <strong>Webhook Token Rahasia</strong> di atas, klik{' '}
+                  <strong>Uji Koneksi Sheets</strong> dan <strong>Uji Akses Drive</strong>, lalu
+                  centang <strong>Simpan Foto ke Google Drive</strong> dan klik{' '}
+                  <strong>Simpan Semua Pengaturan</strong>.
+                </li>
+              </ol>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Kode Apps Script (<span className="font-mono">Code.gs</span>)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafe(APPS_SCRIPT_TEMPLATE);
+                      if (ok) {
+                        setCopiedScript(true);
+                        pushToast({ type: 'success', title: 'Kode Apps Script berhasil disalin.' });
+                        setTimeout(() => setCopiedScript(false), 2500);
+                      } else {
+                        pushToast({
+                          type: 'error',
+                          title: 'Gagal menyalin otomatis. Blok kode di bawah lalu salin manual (Ctrl+C).',
+                        });
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-600 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedScript ? 'Tersalin!' : 'Salin Kode Apps Script'}
+                  </button>
+                </div>
+                <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 font-mono text-[11px] overflow-x-auto max-h-64 leading-normal border border-slate-800">
+                  <code>{APPS_SCRIPT_TEMPLATE}</code>
+                </pre>
+              </div>
+
+              <div className="rounded-lg bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 p-3 space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                <p className="font-semibold text-slate-800 dark:text-slate-200">
+                  Catatan Penting &amp; Pemecahan Masalah:
+                </p>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li>
+                    <strong>Mode Retentif:</strong> Data di Google Sheets dicocokkan melalui kolom{' '}
+                    <span className="font-mono">id</span>. Baris lama tetap aman dan kolom tambahan
+                    catatan Anda di sebelah kanan tabel tidak akan tertimpa.
+                  </li>
+                  <li>
+                    <strong>Jika mengedit kode Apps Script nanti:</strong> wajib pilih{' '}
+                    <em>Deploy → Kelola deployment → Edit (ikon pensil) → Versi baru → Deploy</em>{' '}
+                    agar perubahan aktif.
+                  </li>
+                  <li>
+                    <strong>Error Unauthorized:</strong> pastikan isi{' '}
+                    <span className="font-mono">SYNC_TOKEN</span> di Script Properties Apps Script
+                    sama persis dengan <strong>Webhook Token Rahasia</strong> (tanpa spasi di
+                    awal/akhir).
+                  </li>
+                  <li>
+                    <strong>Error status HTML / redirect:</strong> pastikan URL berakhiran{' '}
+                    <span className="font-mono">/exec</span> (bukan{' '}
+                    <span className="font-mono">/dev</span>) dan akses disetel ke{' '}
+                    <strong>Siapa saja (Anyone)</strong>.
+                  </li>
+                </ul>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-slate-200 dark:border-slate-800 pt-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-semibold">Hapus Riwayat Audit Otomatis Berjadwal</h3>
+              <p className="text-xs text-slate-500">
+                Menjaga ukuran database tetap ringan dengan menghapus log audit lama secara berkala
+                sesuai masa simpan yang Anda tentukan.
+              </p>
+            </div>
+            <span className="text-xs font-mono text-slate-500">
+              {riwayatAutoCleanup
+                ? `Aktif (> ${Math.max(7, Math.min(3650, Math.round(Number(riwayatRetentionDays) || 90)))} hr)`
+                : 'Nonaktif'}
+            </span>
+          </div>
+
+          <label className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={riwayatAutoCleanup}
+              onChange={(e) => setRiwayatAutoCleanup(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300"
+            />
+            <div className="space-y-0.5 text-xs">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                Aktifkan Penghapusan Riwayat Otomatis Berjadwal
+              </div>
+              <p className="text-slate-500">
+                Penjadwal server akan memeriksa secara berkala dan menghapus log pada menu{' '}
+                <strong>Riwayat Audit</strong> yang umurnya melewati batas hari simpan.
+              </p>
+            </div>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium">Simpan Log Riwayat Selama (hari)</label>
+              <input
+                type="number"
+                min={7}
+                max={3650}
+                value={riwayatRetentionDays}
+                onChange={(e) => {
+                  setRiwayatRetentionDays(e.target.value);
+                  setConfirmManualCleanup(false);
+                }}
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {[30, 60, 90, 180, 365].map((daysOption) => (
+                  <button
+                    key={daysOption}
+                    type="button"
+                    onClick={() => {
+                      setRiwayatRetentionDays(String(daysOption));
+                      setConfirmManualCleanup(false);
+                    }}
+                    className={`px-2 py-0.5 rounded-md border text-[11px] font-mono ${
+                      Number(riwayatRetentionDays) === daysOption
+                        ? 'border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {daysOption} hr
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium">Jadwal Pengecekan Otomatis</label>
+              <select
+                value={riwayatCleanupIntervalHours}
+                onChange={(e) => setRiwayatCleanupIntervalHours(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="12">Setiap 12 Jam</option>
+                <option value="24">Setiap Hari (24 Jam)</option>
+                <option value="72">Setiap 3 Hari (72 Jam)</option>
+                <option value="168">Setiap Minggu (7 Hari)</option>
+                <option value="720">Setiap Bulan (30 Hari)</option>
+              </select>
+              <p className="text-[11px] text-slate-500">
+                Minimal masa simpan adalah 7 hari agar aktivitas audit terbaru tetap terjaga.
+              </p>
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="text-slate-700 dark:text-slate-200 font-medium">
+                  {loadingCleanupPreview ? (
+                    'Menghitung log riwayat lama...'
+                  ) : cleanupPreview ? (
+                    <>
+                      Saat ini ada{' '}
+                      <strong className="font-mono">
+                        {cleanupPreview.eligibleCount.toLocaleString('id-ID')}
+                      </strong>{' '}
+                      dari{' '}
+                      <strong className="font-mono">
+                        {cleanupPreview.totalRows.toLocaleString('id-ID')}
+                      </strong>{' '}
+                      log riwayat yang lebih lama dari {cleanupPreview.retentionDays} hari.
+                    </>
+                  ) : (
+                    'Pratinjau log riwayat belum tersedia.'
+                  )}
+                </div>
+                {settings.riwayat_last_cleanup && (
+                  <div className="text-[11px] text-slate-500">
+                    Pembersihan terakhir:{' '}
+                    <span className="font-mono">{settings.riwayat_last_cleanup.at} WITA</span> (
+                    {settings.riwayat_last_cleanup.mode === 'auto' ? 'Otomatis' : 'Manual'} ·{' '}
+                    {settings.riwayat_last_cleanup.deletedCount.toLocaleString('id-ID')} dihapus)
+                    {settings.riwayat_last_cleanup.message
+                      ? ` — ${settings.riwayat_last_cleanup.message}`
+                      : ''}
+                  </div>
+                )}
+              </div>
+
+              {!confirmManualCleanup ? (
+                <button
+                  type="button"
+                  disabled={runningCleanup || loadingCleanupPreview || (cleanupPreview?.eligibleCount ?? 0) === 0}
+                  onClick={() => setConfirmManualCleanup(true)}
+                  className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Bersihkan Log Lama Sekarang
+                </button>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    Hapus {cleanupPreview?.eligibleCount ?? 0} log lama secara permanen?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={runningCleanup}
+                    onClick={() => void handleRunManualRiwayatCleanup()}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-medium hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    {runningCleanup ? 'Menghapus...' : 'Ya, Hapus Sekarang'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={runningCleanup}
+                    onClick={() => setConfirmManualCleanup(false)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

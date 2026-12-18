@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Search, Upload, X } from 'lucide-react';
 import { validateImageFile } from '../../services/storageService';
+import { sanitizeSafeHref } from '../../utils/mapsLinks';
 
 export function PaginationBar({
   page,
@@ -155,7 +156,7 @@ export function PhotoUploadField({
     }
   };
 
-  const displayUrl = preview || currentUrl;
+  const displayUrl = sanitizeSafeHref(preview || currentUrl);
 
   return (
     <div className="space-y-2">
@@ -167,7 +168,7 @@ export function PhotoUploadField({
           }`}
         >
           <Upload className="w-3.5 h-3.5" />
-          <span>Pilih Foto (JPG/PNG/WebP, Maks 2 MB)</span>
+          <span>Pilih Foto (JPG/PNG/WebP, otomatis kompres &lt; 1 MB)</span>
           <input
             type="file"
             accept="image/jpeg,image/png,image/webp"
