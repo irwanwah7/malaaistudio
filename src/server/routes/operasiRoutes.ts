@@ -11,12 +11,14 @@ import {
 } from '../../middleware/auth.ts';
 import {
   autoCatatAbsenDariTugasTx,
+  autoCatatLemburDariTugasTx,
   catatRiwayatTx,
   DomainError,
   getAppSettingsFromDb,
   getWitaParts,
   simpanPemasanganDenganSinkronTx,
   simpanPerbaikanDenganSinkronTx,
+  type AutoLemburResult,
   type LowStockAlertItem,
 } from '../helpers.ts';
 import {
@@ -461,12 +463,23 @@ export function createOperasiRouter(): Router {
             await autoCatatAbsenDariTugasTx(tx, actor, settings);
           }
 
+          let autoLembur: AutoLemburResult = { created: false };
+          if (cur.status !== 'Selesai' && status === 'Selesai' && isAssigned) {
+            autoLembur = await autoCatatLemburDariTugasTx(tx, {
+              actor,
+              modul: 'layanan_gangguan',
+              recordId: id,
+              pelangganNama: cur.pelanggan_nama,
+            });
+          }
+
           return {
             pelangganNama: cur.pelanggan_nama,
             ditugaskanId: isAdmin ? patch.ditugaskan_ke_id ?? null : cur.ditugaskan_ke_id ?? null,
             pendampingId: isAdmin
               ? patch.teknisi_pendamping_id ?? null
               : cur.teknisi_pendamping_id ?? null,
+            autoLembur,
           };
         });
 
@@ -493,8 +506,22 @@ export function createOperasiRouter(): Router {
             }
           );
         }
+        if (pushMeta.autoLembur.created) {
+          dispatchWebPushSafe(
+            { includeAdmins: true, excludeUserId: actor.id },
+            {
+              title: 'Lembur Otomatis Teknisi',
+              body: `${actor.nama} selesai tugas pukul ${pushMeta.autoLembur.jam_selesai} WITA (${pushMeta.autoLembur.durasi_jam} jam)`,
+              targetPage: 'tugas_lembur',
+              tag: `malahotspot-lembur-${pushMeta.autoLembur.id}`,
+            }
+          );
+        }
 
-        res.json({ ok: true });
+        res.json({
+          ok: true,
+          autoLembur: pushMeta.autoLembur.created ? pushMeta.autoLembur : null,
+        });
       } catch (err) {
         sendRouteError(res, err, 'PATCH /api/layanan-gangguan/:id');
       }
@@ -545,6 +572,7 @@ export function createOperasiRouter(): Router {
           : 'Belum ditindak';
 
       const lowStockAlerts: LowStockAlertItem[] = [];
+      const autoLembur: AutoLemburResult = { created: false };
       const oldDeviceUpdates = parseOldDeviceUpdates(req.body?.old_device_updates);
 
       const id = await db.transaction(async (tx) => {
@@ -574,7 +602,8 @@ export function createOperasiRouter(): Router {
           },
           actor,
           settings,
-          lowStockAlerts
+          lowStockAlerts,
+          autoLembur
         );
       });
 
@@ -598,8 +627,19 @@ export function createOperasiRouter(): Router {
           tag: `malahotspot-perbaikan-${id}`,
         }
       );
+      if (autoLembur.created) {
+        dispatchWebPushSafe(
+          { includeAdmins: true, excludeUserId: actor.id },
+          {
+            title: 'Lembur Otomatis Teknisi',
+            body: `${actor.nama} selesai perbaikan pukul ${autoLembur.jam_selesai} WITA (${autoLembur.durasi_jam} jam)`,
+            targetPage: 'tugas_lembur',
+            tag: `malahotspot-lembur-${autoLembur.id}`,
+          }
+        );
+      }
 
-      res.status(201).json({ id });
+      res.status(201).json({ id, autoLembur: autoLembur.created ? autoLembur : null });
     } catch (err) {
       sendRouteError(res, err, 'POST /api/perbaikan');
     }
@@ -620,6 +660,7 @@ export function createOperasiRouter(): Router {
           : 'Belum ditindak';
 
       const lowStockAlerts: LowStockAlertItem[] = [];
+      const autoLembur: AutoLemburResult = { created: false };
       const oldDeviceUpdates = parseOldDeviceUpdates(req.body?.old_device_updates);
 
       await db.transaction(async (tx) => {
@@ -650,7 +691,8 @@ export function createOperasiRouter(): Router {
           },
           actor,
           settings,
-          lowStockAlerts
+          lowStockAlerts,
+          autoLembur
         );
       });
 
@@ -674,8 +716,19 @@ export function createOperasiRouter(): Router {
           tag: `malahotspot-perbaikan-${id}`,
         }
       );
+      if (autoLembur.created) {
+        dispatchWebPushSafe(
+          { includeAdmins: true, excludeUserId: actor.id },
+          {
+            title: 'Lembur Otomatis Teknisi',
+            body: `${actor.nama} selesai perbaikan pukul ${autoLembur.jam_selesai} WITA (${autoLembur.durasi_jam} jam)`,
+            targetPage: 'tugas_lembur',
+            tag: `malahotspot-lembur-${autoLembur.id}`,
+          }
+        );
+      }
 
-      res.json({ ok: true });
+      res.json({ ok: true, autoLembur: autoLembur.created ? autoLembur : null });
     } catch (err) {
       sendRouteError(res, err, 'PUT /api/perbaikan/:id');
     }
@@ -726,6 +779,7 @@ export function createOperasiRouter(): Router {
           : 'Menunggu';
 
       const lowStockAlerts: LowStockAlertItem[] = [];
+      const autoLembur: AutoLemburResult = { created: false };
       const oldDeviceUpdates = parseOldDeviceUpdates(req.body?.old_device_updates);
 
       const id = await db.transaction(async (tx) => {
@@ -750,7 +804,8 @@ export function createOperasiRouter(): Router {
           },
           actor,
           settings,
-          lowStockAlerts
+          lowStockAlerts,
+          autoLembur
         );
       });
 
@@ -776,8 +831,19 @@ export function createOperasiRouter(): Router {
           }
         );
       }
+      if (autoLembur.created) {
+        dispatchWebPushSafe(
+          { includeAdmins: true, excludeUserId: actor.id },
+          {
+            title: 'Lembur Otomatis Teknisi',
+            body: `${actor.nama} selesai pemasangan pukul ${autoLembur.jam_selesai} WITA (${autoLembur.durasi_jam} jam)`,
+            targetPage: 'tugas_lembur',
+            tag: `malahotspot-lembur-${autoLembur.id}`,
+          }
+        );
+      }
 
-      res.status(201).json({ id });
+      res.status(201).json({ id, autoLembur: autoLembur.created ? autoLembur : null });
     } catch (err) {
       sendRouteError(res, err, 'POST /api/pemasangan');
     }
@@ -799,6 +865,7 @@ export function createOperasiRouter(): Router {
           : 'Menunggu';
 
       const lowStockAlerts: LowStockAlertItem[] = [];
+      const autoLembur: AutoLemburResult = { created: false };
       const oldDeviceUpdates = parseOldDeviceUpdates(req.body?.old_device_updates);
 
       await db.transaction(async (tx) => {
@@ -824,7 +891,8 @@ export function createOperasiRouter(): Router {
           },
           actor,
           settings,
-          lowStockAlerts
+          lowStockAlerts,
+          autoLembur
         );
       });
 
@@ -850,8 +918,19 @@ export function createOperasiRouter(): Router {
           }
         );
       }
+      if (autoLembur.created) {
+        dispatchWebPushSafe(
+          { includeAdmins: true, excludeUserId: actor.id },
+          {
+            title: 'Lembur Otomatis Teknisi',
+            body: `${actor.nama} selesai pemasangan pukul ${autoLembur.jam_selesai} WITA (${autoLembur.durasi_jam} jam)`,
+            targetPage: 'tugas_lembur',
+            tag: `malahotspot-lembur-${autoLembur.id}`,
+          }
+        );
+      }
 
-      res.json({ ok: true });
+      res.json({ ok: true, autoLembur: autoLembur.created ? autoLembur : null });
     } catch (err) {
       sendRouteError(res, err, 'PUT /api/pemasangan/:id');
     }

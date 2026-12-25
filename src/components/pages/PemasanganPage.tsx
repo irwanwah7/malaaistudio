@@ -213,6 +213,9 @@ export function PemasanganPage() {
       const mainTek = usersPublic.find((u) => u.id === ditugaskanId);
       const partnerTek = usersPublic.find((u) => u.id === pendampingId);
 
+      const autoLemburRef: {
+        current: { jam_mulai?: string; jam_selesai?: string; durasi_jam?: number } | null;
+      } = { current: null };
       markLocalMutation('pemasangan:*');
       await simpanPemasanganDenganSinkron(
         {
@@ -236,12 +239,21 @@ export function PemasanganPage() {
           })),
         },
         profile,
-        settings
+        settings,
+        (info) => {
+          autoLemburRef.current = info;
+        }
       );
       if (draftKey) clearOfflineDraft(draftKey);
       await refreshData(true);
       setModalOpen(false);
-      pushToast({ type: 'success', title: 'Data pemasangan berhasil disimpan.' });
+      pushToast({
+        type: 'success',
+        title: 'Data pemasangan berhasil disimpan.',
+        description: autoLemburRef.current
+          ? `Lembur otomatis dicatat (${autoLemburRef.current.jam_mulai}–${autoLemburRef.current.jam_selesai} WITA · ${autoLemburRef.current.durasi_jam} jam).`
+          : undefined,
+      });
     } catch (err) {
       pushToast({ type: 'error', title: 'Gagal menyimpan pemasangan', description: toFriendlyIndonesianError(err) });
     } finally {

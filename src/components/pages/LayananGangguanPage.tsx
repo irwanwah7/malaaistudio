@@ -262,7 +262,10 @@ export function LayananGangguanPage() {
         });
       } else {
         markLocalMutation(`layanan_gangguan:${editing.id}`);
-        await apiFetch(`/api/layanan-gangguan/${editing.id}`, {
+        const patchRes = await apiFetch<{
+          ok: boolean;
+          autoLembur?: { jam_mulai?: string; jam_selesai?: string; durasi_jam?: number } | null;
+        }>(`/api/layanan-gangguan/${editing.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
             keluhan: finalKeluhan,
@@ -276,7 +279,13 @@ export function LayananGangguanPage() {
           }),
         });
         await refreshData(true);
-        pushToast({ type: 'success', title: 'Layanan gangguan diperbarui.' });
+        pushToast({
+          type: 'success',
+          title: 'Layanan gangguan diperbarui.',
+          description: patchRes.autoLembur
+            ? `Lembur otomatis dicatat (${patchRes.autoLembur.jam_mulai}–${patchRes.autoLembur.jam_selesai} WITA · ${patchRes.autoLembur.durasi_jam} jam).`
+            : undefined,
+        });
       }
       if (draftKey) clearOfflineDraft(draftKey);
       setModalOpen(false);

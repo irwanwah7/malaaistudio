@@ -219,6 +219,9 @@ export function PerbaikanPage() {
       const mainTek = usersPublic.find((u) => u.id === teknisiId) || profile;
       const partnerTek = usersPublic.find((u) => u.id === pendampingId);
 
+      const autoLemburRef: {
+        current: { jam_mulai?: string; jam_selesai?: string; durasi_jam?: number } | null;
+      } = { current: null };
       markLocalMutation('perbaikan:*');
       await simpanPerbaikanDenganSinkron(
         {
@@ -247,13 +250,22 @@ export function PerbaikanPage() {
           })),
         },
         profile,
-        settings
+        settings,
+        (info) => {
+          autoLemburRef.current = info;
+        }
       );
 
       if (draftKey) clearOfflineDraft(draftKey);
       await refreshData(true);
       setModalOpen(false);
-      pushToast({ type: 'success', title: 'Data perbaikan berhasil disimpan.' });
+      pushToast({
+        type: 'success',
+        title: 'Data perbaikan berhasil disimpan.',
+        description: autoLemburRef.current
+          ? `Lembur otomatis dicatat (${autoLemburRef.current.jam_mulai}–${autoLemburRef.current.jam_selesai} WITA · ${autoLemburRef.current.durasi_jam} jam).`
+          : undefined,
+      });
     } catch (err) {
       pushToast({ type: 'error', title: 'Gagal menyimpan perbaikan', description: toFriendlyIndonesianError(err) });
     } finally {

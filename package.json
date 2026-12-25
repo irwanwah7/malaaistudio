@@ -9,17 +9,21 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
     "@types/compression": "^1.8.1",
     "@types/leaflet": "^1.9.23",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
+    "@types/supertest": "^7.2.1",
     "@types/web-push": "^3.6.4",
     "@vis.gl/react-google-maps": "^1.10.2",
     "@vitejs/plugin-react": "^6.1.1",
@@ -33,6 +37,7 @@
     "express": "^4.21.2",
     "firebase": "^13.4.0",
     "firebase-admin": "^14.5.1",
+    "jsdom": "^31.3.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
@@ -41,7 +46,9 @@
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "supertest": "^7.3.2",
     "vite": "^8.3.0",
+    "vitest": "^5.1.2",
     "web-push": "^4.0.0"
   },
   "devDependencies": {

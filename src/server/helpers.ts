@@ -15,6 +15,7 @@ import {
   pengaturan_rahasia,
   perbaikan,
   riwayat,
+  tugas_lembur,
   usulan_aktif_lock,
   usulan_perubahan,
   type MaterialDipakaiRow,
@@ -414,6 +415,135 @@ export async function autoCatatAbsenDariTugasTx(
   });
 
   return { created: true };
+}
+
+export const AUTO_LEMBUR_CUTOFF_WITA = '17:30';
+
+export interface AutoLemburResult {
+  created: boolean;
+  id?: string;
+  tanggal?: string;
+  jam_mulai?: string;
+  jam_selesai?: string;
+  durasi_jam?: number;
+  keterangan?: string;
+}
+
+export async function autoCatatLemburDariTugasTx(
+  tx: DbExecutor,
+  params: {
+    actor: Pick<StaffProfileRow, 'id' | 'nama'>;
+    modul: 'layanan_gangguan' | 'perbaikan' | 'pemasangan';
+    recordId: string;
+    linkedGangguanId?: string | null;
+    pelangganNama: string;
+    now?: Date;
+  }
+): Promise<AutoLemburResult> {
+  const now = params.now ?? new Date();
+  const wita = getWitaParts(now);
+
+  if (wita.jamWita <= AUTO_LEMBUR_CUTOFF_WITA) {
+    return { created: false };
+  }
+
+  const dedupKey =
+    params.modul === 'perbaikan' && params.linkedGangguanId
+      ? `gangguan_${params.linkedGangguanId}`
+      : `${params.modul}_${params.recordId}`;
+  const lemburId = `auto_lembur_${params.actor.id}_${dedupKey}`;
+
+  const existingSameTask = await tx
+    .select({ id: tugas_lembur.id })
+    .from(tugas_lembur)
+    .where(eq(tugas_lembur.id, lemburId))
+    .limit(1);
+
+  if (existingSameTask.length > 0) {
+    return { created: false };
+  }
+
+  const todayEntries = await tx
+    .select({
+      id: tugas_lembur.id,
+      jam_selesai: tugas_lembur.jam_selesai,
+      status: tugas_lembur.status,
+      diarsipkan: tugas_lembur.diarsipkan,
+    })
+    .from(tugas_lembur)
+    .where(and(eq(tugas_lembur.teknisi_id, params.actor.id), eq(tugas_lembur.tanggal, wita.tanggalWita)));
+
+  let jamMulai = AUTO_LEMBUR_CUTOFF_WITA;
+  for (const row of todayEntries) {
+    if (row.diarsipkan || row.status === 'Ditolak') continue;
+    if (!row.id.startsWith('auto_lembur_')) continue;
+    if (row.jam_selesai >= wita.jamWita) {
+      return { created: false };
+    }
+    if (row.jam_selesai > jamMulai) {
+      jamMulai = row.jam_selesai;
+    }
+  }
+
+  const durasiJam = calculateOvertimeHoursServer(jamMulai, wita.jamWita);
+  if (durasiJam <= 0) {
+    return { created: false };
+  }
+
+  const modulLabel =
+    params.modul === 'layanan_gangguan'
+      ? 'Gangguan'
+      : params.modul === 'perbaikan'
+        ? 'Perbaikan'
+        : 'Pemasangan';
+  const cleanCust = params.pelangganNama.trim() || 'Pelanggan';
+  const keterangan = `Otomatis: Selesai ${modulLabel} (${cleanCust})`;
+
+  await tx.insert(tugas_lembur).values({
+    id: lemburId,
+    teknisi_id: params.actor.id,
+    teknisi_nama: params.actor.nama,
+    tanggal: wita.tanggalWita,
+    jam_mulai: jamMulai,
+    jam_selesai: wita.jamWita,
+    durasi_jam: durasiJam,
+    keterangan,
+    status: 'Menunggu',
+    disetujui_oleh_id: null,
+    diarsipkan: false,
+    diarsipkan_oleh: null,
+    diarsipkan_pada: null,
+    created_at: now,
+    updated_at: now,
+  });
+
+  await catatRiwayatTx(tx, {
+    aktor_id: params.actor.id,
+    aktor_nama: params.actor.nama,
+    aksi: 'tambah',
+    modul: 'tugas_lembur',
+    record_id: lemburId,
+    nilai_baru: {
+      teknisi_nama: params.actor.nama,
+      tanggal: wita.tanggalWita,
+      jam_mulai: jamMulai,
+      jam_selesai: wita.jamWita,
+      durasi_jam: durasiJam,
+      status: 'Menunggu',
+      keterangan,
+    },
+    catatan: `Lembur otomatis karena tugas ${modulLabel} selesai di atas 17:30 WITA`,
+  });
+
+  return {
+    created: true,
+    id: lemburId,
+    tanggal: wita.tanggalWita,
+    jam_mulai: jamMulai,
+    jam_selesai: wita.jamWita,
+    durasi_jam: durasiJam,
+    keterangan,
+  };
 }
 
 export function agregasiMaterial(items: MaterialDipakaiRow[]): MaterialDipakaiRow[] {
@@ -1712,7 +1842,8 @@ export async function simpanPerbaikanDenganSinkronTx(
   payload: SimpanPerbaikanInput,
   actor: StaffProfileRow,
   settings: Pick<ParsedAppSettings, 'jam_tutup_absen' | 'jam_batas_siang'>,
-  lowStockAlerts?: LowStockAlertItem[]
+  lowStockAlerts?: LowStockAlertItem[],
+  autoLemburOut?: AutoLemburResult
 ): Promise<string> {
   const aggregatedMaterial = agregasiMaterial(payload.material || []);
   const targetId = payload.id || crypto.randomUUID();
@@ -1924,6 +2055,23 @@ export async function simpanPerbaikanDenganSinkronTx(
     await autoCatatAbsenDariTugasTx(tx, actor, settings);
   }
 
+  if (
+    prevData?.status !== 'Selesai' &&
+    payload.status === 'Selesai' &&
+    (actor.id === effTeknisiId || actor.id === effPendampingId)
+  ) {
+    const lemburRes = await autoCatatLemburDariTugasTx(tx, {
+      actor,
+      modul: 'perbaikan',
+      recordId: targetId,
+      linkedGangguanId: prevData ? prevData.gangguan_id : payload.gangguan_id ?? null,
+      pelangganNama: effectivePelangganNama,
+    });
+    if (autoLemburOut && lemburRes.created) {
+      Object.assign(autoLemburOut, lemburRes);
+    }
+  }
+
   return targetId;
 }
 
@@ -1950,7 +2098,8 @@ export async function simpanPemasanganDenganSinkronTx(
   payload: SimpanPemasanganInput,
   actor: StaffProfileRow,
   settings: Pick<ParsedAppSettings, 'jam_tutup_absen' | 'jam_batas_siang'>,
-  lowStockAlerts?: LowStockAlertItem[]
+  lowStockAlerts?: LowStockAlertItem[],
+  autoLemburOut?: AutoLemburResult
 ): Promise<string> {
   const aggregatedMaterial = agregasiMaterial(payload.material || []);
   const targetId = payload.id || crypto.randomUUID();
@@ -2160,6 +2309,24 @@ export async function simpanPemasanganDenganSinkronTx(
     (actor.id === effDitugaskanId || actor.id === effPendampingId)
   ) {
     await autoCatatAbsenDariTugasTx(tx, actor, settings);
+  }
+
+  if (
+    prevData?.status !== 'Selesai' &&
+    payload.status === 'Selesai' &&
+    (actor.id === effDitugaskanId ||
+      actor.id === effPendampingId ||
+      (actor.role === 'teknisi' && !prevData))
+  ) {
+    const lemburRes = await autoCatatLemburDariTugasTx(tx, {
+      actor,
+      modul: 'pemasangan',
+      recordId: targetId,
+      pelangganNama: effectivePelangganNama,
+    });
+    if (autoLemburOut && lemburRes.created) {
+      Object.assign(autoLemburOut, lemburRes);
+    }
   }
 
   return targetId;

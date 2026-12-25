@@ -63,22 +63,42 @@ export interface SimpanPerbaikanPayload {
   old_device_updates?: OldDeviceUpdatePayload[];
 }
 
+export interface AutoLemburNotice {
+  created: boolean;
+  id?: string;
+  tanggal?: string;
+  jam_mulai?: string;
+  jam_selesai?: string;
+  durasi_jam?: number;
+  keterangan?: string;
+}
+
 export async function simpanPerbaikanDenganSinkron(
   payload: SimpanPerbaikanPayload,
   _actor: UserProfile,
-  _settings: Pick<AppSettingsMap, 'jam_tutup_absen' | 'jam_batas_siang'>
+  _settings: Pick<AppSettingsMap, 'jam_tutup_absen' | 'jam_batas_siang'>,
+  onAutoLembur?: (info: AutoLemburNotice) => void
 ): Promise<string> {
   if (payload.id) {
-    await apiFetch(`/api/perbaikan/${encodeURIComponent(payload.id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
+    const res = await apiFetch<{ ok: boolean; autoLembur?: AutoLemburNotice | null }>(
+      `/api/perbaikan/${encodeURIComponent(payload.id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (res.autoLembur?.created) {
+      onAutoLembur?.(res.autoLembur);
+    }
     return payload.id;
   }
-  const res = await apiFetch<{ id: string }>('/api/perbaikan', {
+  const res = await apiFetch<{ id: string; autoLembur?: AutoLemburNotice | null }>('/api/perbaikan', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  if (res.autoLembur?.created) {
+    onAutoLembur?.(res.autoLembur);
+  }
   return res.id;
 }
 
@@ -103,18 +123,28 @@ export interface SimpanPemasanganPayload {
 export async function simpanPemasanganDenganSinkron(
   payload: SimpanPemasanganPayload,
   _actor: UserProfile,
-  _settings: Pick<AppSettingsMap, 'jam_tutup_absen' | 'jam_batas_siang'>
+  _settings: Pick<AppSettingsMap, 'jam_tutup_absen' | 'jam_batas_siang'>,
+  onAutoLembur?: (info: AutoLemburNotice) => void
 ): Promise<string> {
   if (payload.id) {
-    await apiFetch(`/api/pemasangan/${encodeURIComponent(payload.id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
+    const res = await apiFetch<{ ok: boolean; autoLembur?: AutoLemburNotice | null }>(
+      `/api/pemasangan/${encodeURIComponent(payload.id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (res.autoLembur?.created) {
+      onAutoLembur?.(res.autoLembur);
+    }
     return payload.id;
   }
-  const res = await apiFetch<{ id: string }>('/api/pemasangan', {
+  const res = await apiFetch<{ id: string; autoLembur?: AutoLemburNotice | null }>('/api/pemasangan', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  if (res.autoLembur?.created) {
+    onAutoLembur?.(res.autoLembur);
+  }
   return res.id;
 }
